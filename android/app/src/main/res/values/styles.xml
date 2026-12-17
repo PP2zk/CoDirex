@@ -1,0 +1,25 @@
+<resources>
+    <dimen name="dialog_corner_radius">16dp</dimen>
+    <style name="AppTheme" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:popupMenuStyle">@style/AppPopupMenu</item>
+        <item name="android:alertDialogTheme">@style/AppAlertDialog</item>
+        <item name="android:fontFamily">sans</item>
+        <item name="android:colorAccent">#076454</item>
+        <item name="android:windowBackground">#FAFAF7</item>
+        <item name="android:statusBarColor">#FAFAF7</item>
+        <item name="android:navigationBarColor">#FAFAF7</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+    </style>
+    <style name="AppAlertDialog" parent="@android:style/ThemeOverlay.Material.Dialog.Alert">
+        <item name="android:windowBackground">@drawable/dialog_background</item>
+        <item name="android:windowClipToOutline">true</item>
+    </style>
+    <style name="AppPopupMenu" parent="@android:style/Widget.Material.Light.PopupMenu">
+        <item name="android:popupBackground">@drawable/popup_background</item>
+    </style>
+    <style name="AttachmentPopup">
+        <item name="android:windowEnterAnimation">@anim/attachment_enter</item>
+        <item name="android:windowExitAnimation">@android:anim/fade_out</item>
+    </style>
+</resources>

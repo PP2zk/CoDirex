@@ -1,0 +1,10 @@
+dist/*
+!dist/NOTICE.txt
+pc/*.exe
+pc/*.test
+pc/version_windows_amd64.syso
+*.log
+*.p12
+*.jks
+*.keystore
+local.properties

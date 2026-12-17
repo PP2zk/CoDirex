@@ -1,0 +1,11 @@
+<EditText xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:scrollbars="vertical"
+    android:verticalScrollbarPosition="right"
+    android:scrollbarStyle="insideOverlay"
+    android:scrollbarSize="3dp"
+    android:scrollbarThumbVertical="@drawable/message_scroll_thumb"
+    android:fadeScrollbars="true"
+    android:scrollbarDefaultDelayBeforeFade="600"
+    android:scrollbarFadeDuration="250" />

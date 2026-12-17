@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="360" height="650" viewBox="0 0 360 650">
+<title>Manage a queued follow-up</title>
+<rect x="1" y="1" width="358" height="648" rx="26" fill="#fafaf8" stroke="#d7deda"/>
+<path d="M30 28l-8 8 8 8" fill="none" stroke="#172421" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="49" y="32" font-family="Arial, sans-serif" font-size="18" font-weight="700" text-anchor="start" fill="#172421">Fix checkout retries</text>
+<text x="49" y="53" font-family="Arial, sans-serif" font-size="13" font-weight="400" text-anchor="start" fill="#076454">Working</text>
+<rect x="329" y="26" width="4" height="4" rx="2" fill="#172421" stroke="none"/>
+<rect x="329" y="34" width="4" height="4" rx="2" fill="#172421" stroke="none"/>
+<rect x="329" y="42" width="4" height="4" rx="2" fill="#172421" stroke="none"/>
+<path d="M2 70H358" fill="none" stroke="#dde4e1" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="59" y="89" width="284" height="68" rx="21" fill="#deeee8" stroke="none"/>
+<text x="76" y="116" font-family="Arial, sans-serif" font-size="16" font-weight="400" text-anchor="start" fill="#172421">Prevent duplicate orders when</text>
+<text x="76" y="139" font-family="Arial, sans-serif" font-size="16" font-weight="400" text-anchor="start" fill="#172421">a payment request times out.</text>
+<text x="278" y="181" font-family="Arial, sans-serif" font-size="12" font-weight="400" text-anchor="end" fill="#62716d">Sent 10:24</text>
+<rect x="295" y="170" width="11" height="13" rx="2" fill="none" stroke="#62716d"/>
+<path d="M292 179v-10q0-2 2-2h8" fill="none" stroke="#62716d" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="19" y="221" font-family="Arial, sans-serif" font-size="16" font-weight="400" text-anchor="start" fill="#172421">I’ll trace the retry path and add a</text>
+<text x="19" y="245" font-family="Arial, sans-serif" font-size="16" font-weight="400" text-anchor="start" fill="#172421">test for a delayed response.</text>
+<text x="19" y="285" font-family="Arial, sans-serif" font-size="15" font-weight="400" text-anchor="start" fill="#62716d">Checking payment retries</text>
+<rect x="16" y="298" width="328" height="42" rx="12" fill="#f0f2ef" stroke="none"/>
+<path d="M30 317l4 4 4-4" fill="none" stroke="#076454" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="48" y="324" font-family="Arial, sans-serif" font-size="14" font-weight="700" text-anchor="start" fill="#076454">3 tool calls</text>
+<rect x="16" y="345" width="328" height="34" rx="10" fill="#f0f2ef" stroke="none"/>
+<text x="31" y="367" font-family="Arial, sans-serif" font-size="16" font-weight="400" text-anchor="start" fill="#62716d">›</text>
+<text x="50" y="367" font-family="Arial, sans-serif" font-size="14" font-weight="400" text-anchor="start" fill="#62716d">Read checkout.ts</text>
+<rect x="16" y="383" width="328" height="34" rx="10" fill="#f0f2ef" stroke="none"/>
+<text x="31" y="405" font-family="Arial, sans-serif" font-size="16" font-weight="400" text-anchor="start" fill="#62716d">›</text>
+<text x="50" y="405" font-family="Arial, sans-serif" font-size="14" font-weight="400" text-anchor="start" fill="#62716d">Read payments.ts</text>
+<rect x="16" y="421" width="328" height="34" rx="10" fill="#f0f2ef" stroke="none"/>
+<text x="31" y="443" font-family="Arial, sans-serif" font-size="16" font-weight="400" text-anchor="start" fill="#62716d">›</text>
+<text x="50" y="443" font-family="Arial, sans-serif" font-size="14" font-weight="400" text-anchor="start" fill="#62716d">Run checkout tests</text>
+<rect x="134" y="459" width="209" height="28" rx="14" fill="#deeee8"/>
+<circle cx="151" cy="473" r="6.375" fill="none" stroke="#076454" stroke-width="1.4"/>
+<path d="M151 469.5V473l3 1.5" stroke="#076454" stroke-width="1.4" fill="none"/>
+<text x="166" y="478" font-family="Arial, sans-serif" font-size="15" fill="#172421">Also test a double tap.</text>
+<rect x="12" y="490" width="336" height="150" rx="24" fill="#fff" stroke="#dfe5e1"/>
+<g stroke-width="1.85" stroke-linecap="round" fill="none" stroke="#172421">
+<path transform="translate(39 518) scale(.95833) translate(-12 -12)" d="M5 12L19 12M12 5L12 19"/>
+<g transform="translate(322 518) scale(.95833) translate(-12 -12)">
+<rect x="9" y="2" width="6" height="12" rx="3"/>
+<path d="M19 11a7 7 0 0 1-14 0M12 18v4"/>
+</g>
+<path transform="translate(39 564) scale(.91) translate(-12 -12)" stroke="#62716d" d="M12 2L21 6L20 14Q19 19 12 22Q5 19 4 14L3 6Z"/>
+</g>
+<text x="66" y="523" font-family="Arial, sans-serif" font-size="16" fill="#62716d">Steer or queue a follow-up</text>
+<text x="330" y="569" font-family="Arial, sans-serif" font-size="13" font-weight="700" text-anchor="end" fill="#076454">GPT-6.3 Astra  ·  Medium  ›</text>
+<g opacity=".4">
+<rect x="141" y="591" width="66" height="40" rx="20" fill="#f0f2ef"/>
+<text x="174" y="616" font-family="Arial, sans-serif" font-size="15" font-weight="700" text-anchor="middle" fill="#172421">Queue</text>
+<rect x="217" y="591" width="65" height="40" rx="20" fill="#076454"/>
+<text x="249.5" y="616" font-family="Arial, sans-serif" font-size="15" font-weight="700" text-anchor="middle" fill="#fff">Steer</text>
+</g>
+<circle cx="318" cy="611" r="20" fill="#ffefec"/>
+<rect x="311.3" y="604.3" width="13.4" height="13.4" rx="2.875" fill="#a8302b"/>
+<rect x="1" y="1" width="358" height="648" rx="26" fill="#000" opacity=".56"/>
+<rect x="24" y="157" width="312" height="336" rx="16" fill="#fff" stroke="none"/>
+<text x="47" y="199" font-family="Arial, sans-serif" font-size="21" font-weight="400" text-anchor="start" fill="#172421">Queued message</text>
+<text x="44" y="239" font-family="Arial, sans-serif" font-size="16" font-weight="400" text-anchor="start" fill="#172421">Also test a double tap.</text>
+<rect x="44" y="261" width="272" height="48" rx="24" fill="#f0f2ef" stroke="none"/>
+<text x="180" y="291" font-family="Arial, sans-serif" font-size="15" font-weight="700" text-anchor="middle" fill="#172421">Edit</text>
+<rect x="44" y="315" width="272" height="48" rx="24" fill="#076454" stroke="none"/>
+<text x="180" y="345" font-family="Arial, sans-serif" font-size="15" font-weight="700" text-anchor="middle" fill="#fff">Steer</text>
+<rect x="44" y="369" width="272" height="48" rx="24" fill="#ffefec" stroke="none"/>
+<text x="180" y="399" font-family="Arial, sans-serif" font-size="15" font-weight="700" text-anchor="middle" fill="#a52820">Cancel queued message</text>
+<text x="309" y="470" font-family="Arial, sans-serif" font-size="14" font-weight="700" text-anchor="end" fill="#076454">DONE</text>
+</svg>

@@ -1,0 +1,209 @@
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	_ "embed"
+	"encoding/json"
+	"net"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+
+	"github.com/Microsoft/go-winio"
+	"golang.org/x/sys/windows"
+)
+
+//go:embed warmup.js
+var mountedChatJS string
+
+//go:embed efforts.js
+var effortDisplayJS string
+
+// Run on window discovery and repeat the cheap installed check on navigation.
+// The picker chunk may not exist until the user opens a composer.
+var observeChatJS = "function(previous){void (" + effortDisplayJS + ")().catch(()=>{});return (" + mountedChatJS + ")(previous)}"
+
+// Owned by the process waiting for Desktop, not by individual app servers,
+// phone connections or windows. Only confirmed timeline IDs enter the file.
+type warmSession struct {
+	sync.Mutex
+	file    *os.File
+	loaded  map[string]bool
+	pending map[string]time.Time
+}
+
+func (w *warmSession) start() {
+	w.loaded = make(map[string]bool)
+	w.pending = make(map[string]time.Time)
+	name := filepath.Join(os.TempDir(), "CoDirex-loaded-"+rand.Text()+".tmp")
+	p, err := windows.UTF16PtrFromString(name)
+	if err != nil {
+		return
+	}
+	h, err := windows.CreateFile(p, windows.GENERIC_WRITE|windows.DELETE, windows.FILE_SHARE_READ|windows.FILE_SHARE_DELETE, nil, windows.CREATE_NEW, windows.FILE_ATTRIBUTE_TEMPORARY|windows.FILE_FLAG_DELETE_ON_CLOSE, 0)
+	if err == nil {
+		w.file = os.NewFile(uintptr(h), name)
+	}
+}
+func (w *warmSession) close() {
+	w.Lock()
+	defer w.Unlock()
+	if w.file != nil {
+		w.file.Close()
+		w.file = nil
+	}
+}
+func (w *warmSession) record(id string) {
+	if !uuid.MatchString(id) {
+		return
+	}
+	w.Lock()
+	defer w.Unlock()
+	if w.loaded == nil || w.loaded[id] {
+		return
+	}
+	w.loaded[id] = true
+	delete(w.pending, id)
+	if w.file != nil {
+		w.file.WriteString(id + "\n")
+	}
+}
+func (w *warmSession) skip(id string) bool {
+	w.Lock()
+	defer w.Unlock()
+	return w.loaded == nil || w.loaded[id] || time.Now().Before(w.pending[id])
+}
+
+func requestWarmup(parent context.Context, pipe, id string) {
+	ctx, cancel := context.WithTimeout(parent, 3*time.Second)
+	defer cancel()
+	conn, err := winio.DialPipeContext(ctx, pipe)
+	if err != nil {
+		return
+	}
+	defer conn.Close()
+	stop := context.AfterFunc(ctx, func() { conn.Close() })
+	defer stop()
+	deadline, _ := ctx.Deadline()
+	conn.SetDeadline(deadline)
+	enc := json.NewEncoder(conn)
+	if enc.Encode(editInput{ID: id, Warmup: true}) != nil {
+		return
+	}
+	var ready string
+	if json.NewDecoder(conn).Decode(&ready) == nil && ready == "open" && ctx.Err() == nil {
+		enc.Encode("open")
+	}
+}
+
+func (d *desktopPipe) warmOnce(parent context.Context, c net.Conn, id string, open func(string) error) {
+	if d.warm.skip(id) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(parent, 1500*time.Millisecond)
+	defer cancel()
+	targets, err := d.windows(ctx)
+	if err != nil {
+		return
+	}
+	for _, target := range targets {
+		state := d.mounted(ctx, target, nil)
+		d.warm.record(state)
+		if state == "" || state == "navigating" || state == "loading:"+id || state == id {
+			return
+		}
+	}
+	// The phone may have navigated away while waiting behind an edit.
+	deadline, _ := ctx.Deadline()
+	c.SetDeadline(deadline)
+	if json.NewEncoder(c).Encode("open") != nil {
+		return
+	}
+	var reply string
+	if json.NewDecoder(c).Decode(&reply) != nil || reply != "open" || ctx.Err() != nil || d.warm.skip(id) {
+		return
+	}
+	if open(id) == nil {
+		d.warm.Lock()
+		if !d.warm.loaded[id] {
+			d.warm.pending[id] = time.Now().Add(editTimeout)
+		}
+		d.warm.Unlock()
+	}
+}
+
+func (d *desktopPipe) windows(ctx context.Context) ([]string, error) {
+	var targets struct {
+		TargetInfos []struct{ Type, URL, TargetID string }
+	}
+	if err := d.call(ctx, "", "Target.getTargets", object{}, &targets); err != nil {
+		return nil, err
+	}
+	var ids []string
+	for _, t := range targets.TargetInfos {
+		if t.Type == "page" && desktopPage(t.URL) {
+			ids = append(ids, t.TargetID)
+		}
+	}
+	return ids, nil
+}
+
+func (d *desktopPipe) mounted(ctx context.Context, target string, previous *string) string {
+	arg, _ := json.Marshal(previous)
+	return d.windowValue(ctx, target, mountedChatJS, arg, true)
+}
+
+func (d *desktopPipe) windowValue(ctx context.Context, target, script string, arg []byte, await bool) string {
+	var attached struct{ SessionID string }
+	if d.call(ctx, "", "Target.attachToTarget", object{"targetId": target, "flatten": true}, &attached) != nil || attached.SessionID == "" {
+		return ""
+	}
+	sid := attached.SessionID
+	var r struct{ Result struct{ Value string } }
+	d.call(ctx, sid, "Runtime.evaluate", object{"expression": "(" + script + ")(" + string(arg) + ")", "returnByValue": true, "awaitPromise": await}, &r)
+	cleanup, end := context.WithTimeout(context.Background(), 250*time.Millisecond)
+	defer end()
+	d.call(cleanup, "", "Target.detachFromTarget", object{"sessionId": sid}, &object{})
+	return r.Result.Value
+}
+
+// Discover new windows independently of phone traffic, including manual visits.
+func (d *desktopPipe) observeWindows(ctx context.Context) {
+	var watching sync.Map
+	tick := time.NewTicker(2 * time.Second)
+	defer tick.Stop()
+	for {
+		query, end := context.WithTimeout(ctx, time.Second)
+		ids, _ := d.windows(query)
+		end()
+		for _, id := range ids {
+			if _, exists := watching.LoadOrStore(id, true); exists {
+				continue
+			}
+			go func() {
+				defer watching.Delete(id)
+				previous := ""
+				for ctx.Err() == nil {
+					wait, stop := context.WithTimeout(ctx, 34*time.Second)
+					arg, _ := json.Marshal(previous)
+					state := d.windowValue(wait, id, observeChatJS, arg, true)
+					stop()
+					if state == "" {
+						return
+					}
+					d.warm.record(state)
+					previous = state
+				}
+			}()
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-d.closed:
+			return
+		case <-tick.C:
+		}
+	}
+}

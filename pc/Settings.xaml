@@ -1,0 +1,41 @@
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Title="CoDirex settings" Width="490" SizeToContent="Height" WindowStartupLocation="CenterScreen" ResizeMode="NoResize" Background="#FAFAF8" FontFamily="Segoe UI" TextElement.Foreground="#172421" FontSize="14">
+ <ScrollViewer Background="{Binding Background, RelativeSource={RelativeSource AncestorType=Window}}" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+ <StackPanel Margin="24">
+  <TextBlock Text="Phone connection" FontSize="23" FontWeight="SemiBold"/>
+  <TextBlock Margin="0,9,0,18" TextWrapping="Wrap" Text="Includes active private IPv4 addresses on LAN, VPN and virtual adapters, even on public Wi-Fi. Only use networks you trust."/>
+  <DockPanel Margin="0,0,0,6">
+   <Button Name="RefreshDevices" IsEnabled="False" Content="Refresh" DockPanel.Dock="Right" HorizontalAlignment="Right" Padding="8,3" Background="Transparent" BorderThickness="0" Foreground="#076454">
+    <Button.Template>
+     <ControlTemplate TargetType="Button">
+      <Border Name="Surface" Background="Transparent" CornerRadius="5" Padding="{TemplateBinding Padding}">
+       <ContentPresenter/>
+      </Border>
+      <ControlTemplate.Triggers>
+       <Trigger Property="IsPressed" Value="True"><Setter TargetName="Surface" Property="Background" Value="#DDEFE9"/></Trigger>
+      </ControlTemplate.Triggers>
+     </ControlTemplate>
+    </Button.Template>
+   </Button>
+   <TextBlock FontWeight="SemiBold" VerticalAlignment="Center" Text="Paired devices"/>
+  </DockPanel>
+  <DockPanel Margin="0,0,0,6">
+   <Button Name="Unpair" DockPanel.Dock="Right" Margin="8,0,0,0" Padding="12,7" Foreground="#A8302B" Background="#FFEFEc" BorderThickness="0" IsEnabled="False">Unpair</Button>
+   <ComboBox Name="Devices" DisplayMemberPath="Label" Padding="8,7" FontSize="13"/>
+  </DockPanel>
+  <TextBlock Name="DeviceHint" Text="Loading paired devices..." TextWrapping="Wrap" Margin="0,0,0,18" FontSize="12" Foreground="#566761"/>
+  <TextBlock FontWeight="SemiBold" Text="Default adapter"/>
+  <ComboBox Name="Options" IsEnabled="False" Margin="0,7,0,12" Padding="10,8"><ComboBoxItem IsSelected="True">Loading adapters...</ComboBoxItem></ComboBox>
+  <TextBlock Name="LoadError" TextWrapping="Wrap" Foreground="#A8302B" Visibility="Collapsed"/>
+  <Button Name="Retry" Visibility="Collapsed" HorizontalAlignment="Left" Margin="0,8" Padding="12,5">Retry</Button>
+  <StackPanel Name="Exclusions" Visibility="Collapsed">
+   <TextBlock FontWeight="SemiBold" Margin="0,2,0,6" Text="Exclude from all trusted adapters"/>
+   <ScrollViewer VerticalScrollBarVisibility="Auto" MaxHeight="185"><StackPanel Name="Adapters"/></ScrollViewer>
+  </StackPanel>
+  <TextBlock Margin="0,14,0,18" TextWrapping="Wrap" Foreground="#566761" Text="Adapter changes apply the next time you fully quit ChatGPT and launch it through CoDirex."/>
+  <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+   <Button IsCancel="True" Padding="18,7" Background="Transparent" BorderThickness="0">Cancel</Button>
+   <Button Name="Save" IsEnabled="False" IsDefault="True" Padding="22,7" Background="#076454" Foreground="White" BorderThickness="0">Save</Button>
+  </StackPanel>
+ </StackPanel>
+ </ScrollViewer>
+</Window>

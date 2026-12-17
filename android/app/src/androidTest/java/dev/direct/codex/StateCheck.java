@@ -1,0 +1,143 @@
+package dev.direct.codex;
+
+import android.app.Activity;
+import android.app.Instrumentation;
+import android.content.Context;
+import android.os.Bundle;
+
+// Opt-in Android Keystore and pairing lifecycle check on a disposable emulator.
+public final class StateCheck extends Instrumentation {
+    private boolean preview,cache,reads,questions;
+    private String fixture,handoff,uploads;
+    private Bundle timing;
+    @Override public void onCreate(Bundle args) {
+        super.onCreate(args);
+        questions="yes".equals(args.getString("questions"));
+        reads="yes".equals(args.getString("reads"));
+        cache="yes".equals(args.getString("cache"));
+        fixture=args.getString("fixture");
+        handoff=args.getString("handoff");
+        uploads=args.getString("uploads");
+        if (args.containsKey("timing")) timing=args;
+        preview="yes".equals(args.getString("preview"));
+        if ("yes".equals(args.getString("disposable"))) start();
+        else finish(Activity.RESULT_CANCELED,new Bundle());
+    }
+
+    @Override public void onStart() {
+        Bundle result=new Bundle();
+        try {
+            if(uploads!=null) {
+                result.putString("checks",UploadCheck.run(this,uploads));
+                finish(Activity.RESULT_OK,result);
+                return;
+            }
+            if (handoff!=null) {
+                HandoffCheck.run(this,handoff);
+                result.putString("checks","Repeated pull, network handoff and notification reconnect passed");
+                finish(Activity.RESULT_OK,result);
+                return;
+            }
+            if (timing!=null) {
+                result.putString("checks",HistoryTiming.run(this,timing));
+                finish(Activity.RESULT_OK,result);
+                return;
+            }
+            if (questions) {
+                MicCheck.run(this,preview);
+                QuestionCheck.run(this);
+                result.putString("checks","Microphone and agent question form passed");
+                finish(Activity.RESULT_OK,result);
+                return;
+            }
+            if (reads) {
+                ReplyReadCheck.run(this);
+                result.putString("checks","Reply visibility, notifications, idle status, diff summary and suggestion checks passed");
+                finish(Activity.RESULT_OK,result);
+                return;
+            }
+            if (cache) {
+                ExportCacheCheck.run(this);
+                result.putString("checks","Expiration, eviction, manual clear and active readers passed");
+                finish(Activity.RESULT_OK,result);
+                return;
+            }
+            if (preview) {
+                PreviewCheck.run(this,fixture);
+                result.putString("checks","Rendered local HTML and SVG");
+                finish(Activity.RESULT_OK,result);
+                return;
+            }
+            Context app=getTargetContext();
+            Vault vault=new Vault(app);
+            if (vault.load()!=null || !Alerts.prefs(app).getAll().isEmpty())
+                throw new AssertionError("Use a clean test profile");
+            Pc a=new Pc("10.0.2.2:8731","a",new byte[]{1,2,3});
+            Pc b=new Pc("10.0.2.3:8732","b",new byte[]{4,5,6});
+            vault.save(a);
+            if(!Vault.same(new Vault(app).load(),a)) throw new AssertionError("Single host migration");
+            vault.setDictation(a,true);
+            vault.save(b);
+            if(vault.chatGPTDictation(b)!=null) throw new AssertionError("Inherited dictation consent");
+            vault.setDictation(b,false);
+            vault.rename(b,"Office");
+            vault.rename(a," Studio PC ");
+            if(!vault.load().displayName().equals("Office") || !vault.all().get(1).displayName().equals("Studio PC"))
+                throw new AssertionError("Rename changed active computer");
+            vault.rename(b," ");
+            if(!vault.load().displayName().equals(b.address)) throw new AssertionError("Reset name");
+            vault=new Vault(app);
+            if(!Vault.same(vault.load(),b) || vault.all().size()!=2) throw new AssertionError("Active computer not retained");
+            Alerts.markViewed(app,b,"chat","done");
+            try {
+                vault.updateAddress(b,a.address);
+                throw new AssertionError("Duplicate address accepted");
+            } catch(Pc.Failure expected) {}
+            vault.save(a);
+            Pc moved=vault.updateAddress(a,"10.0.2.8:8733");
+            if(!vault.load().displayName().equals("Studio PC")) throw new AssertionError("Lost computer name");
+            if(vault.all().size()!=2 || !vault.load().address.equals(moved.address)) throw new AssertionError("Address change");
+            if(!Boolean.TRUE.equals(vault.chatGPTDictation(moved))) throw new AssertionError("Lost dictation setting");
+            vault.forget(moved);
+            if(vault.chatGPTDictation(a)!=null || !Boolean.FALSE.equals(vault.chatGPTDictation(b)))
+                throw new AssertionError("Forget changed another dictation setting");
+            if(!Vault.same(vault.load(),b) || !Alerts.viewed(app,Alerts.key(b),"chat","done"))
+                throw new AssertionError("Forget affected other computer");
+            vault.save(a);
+            if(!vault.load().nickname.isEmpty()) throw new AssertionError("Name survived forget");
+            b.socketClosing(4001,"unpaired");
+            waitForIdleSync();
+            if(!Vault.same(vault.load(),a)||vault.all().size()!=1) throw new AssertionError("Inactive revocation");
+            vault.forget(a);
+            if(UsagePanel.elapsed(100,100+5040*60,10080)!=50 ||
+                UsagePanel.elapsed(100,0,10080)!=-1 || UsagePanel.elapsed(100,100,10080)!=-1 ||
+                UsagePanel.elapsed(100,100+10080*60,10080)!=0) throw new AssertionError("Usage timing");
+            for (boolean enabled:new boolean[]{true,false}) {
+                runOnMainSync(()->Alerts.setPreference(app,enabled));
+                Pc pc=new Pc("127.0.0.1:8731","fixture",new byte[]{1,2,3});
+                vault.save(pc);
+                Alerts.prefs(app).edit().putLong("device/test",1).apply();
+                Alerts.markViewed(app,pc,"chat","turn");
+                Alerts.markViewed(app,pc,"chat","next");
+                if (!Alerts.viewed(app,Alerts.key(pc),"chat","turn") || !Alerts.viewed(app,Alerts.key(pc),"chat","next"))
+                    throw new AssertionError("Lost a read during rapid completion");
+                pc.socketClosing(4001,"unpaired");
+                waitForIdleSync();
+                if (vault.load()!=null || Alerts.enabled(app)!=enabled ||
+                    Alerts.prefs(app).contains("device/test") || Alerts.viewed(app,Alerts.key(pc),"chat","turn"))
+                    throw new AssertionError("Invalid state after revocation");
+                vault.save(pc);
+                if (Alerts.enabled(app)!=enabled) throw new AssertionError("Pairing changed preference");
+                vault.load().checkPairing(401,"unpaired");
+                waitForIdleSync();
+                if (vault.load()!=null || Alerts.enabled(app)!=enabled) throw new AssertionError("Offline revocation");
+            }
+            Alerts.prefs(app).edit().clear().commit();
+            result.putString("checks","Multiple computers, usage timing, revocation and notification preferences passed");
+            finish(Activity.RESULT_OK,result);
+        } catch (Throwable error) {
+            result.putString("failure",error.toString());
+            finish(Activity.RESULT_CANCELED,result);
+        }
+    }
+}

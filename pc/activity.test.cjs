@@ -1,0 +1,140 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const vm = require("node:vm");
+const source = require("node:fs").readFileSync(__dirname + "/activity.js", "utf8");
+
+test("notify on a desktop phase change without a new tool event", async () => {
+    const phase = {id:"local:a", summary:"Validating candidate replays", past:"Validated candidate replays"};
+    const exec = {type:"exec", callId:"a", commandExecutionItemId:"cmd", cmd:"secret", activityPhase:phase};
+    const unit = {kind:"group", phase, headerState:{kind:"between-tools"},
+        items:[{item:exec},{item:{type:"web-search",sourceItemId:"search"}}]};
+    const props = {conversationId:"chat",unit};
+    const route = {location:{pathname:"/local/chat"}};
+    const group = {memoizedProps:props};
+    const current = {memoizedProps:{router:{state:route}},child:group};
+    const root = {__reactContainer$1:{stateNode:{current}}};
+    let notify, stopped=false;
+    class MutationObserver {
+        constructor(fn){notify=fn}
+        observe(){}
+        disconnect(){stopped=true}
+    }
+    const window = {};
+    window.top=window;
+    const run = vm.runInNewContext("("+source+")",{document:{getElementById:()=>root},
+        window, location:{origin:"app://-"}, MutationObserver, setTimeout, clearTimeout});
+    const before=run(["chat","turn",""]);
+    assert.equal(JSON.parse(before).cmd.live,undefined);
+    assert.equal(JSON.parse(before).search.group,"local:a");
+    assert.ok(!before.includes("secret"));
+    unit.headerState.kind="summary";
+    group.sibling={memoizedProps:{historical:false,status:{kind:"live",label:phase.summary}}};
+    assert.equal(run(["chat","turn",""]),before);
+    const waiting=run(["chat","turn",before]);
+    phase.past="Validated replays";
+    notify();
+    const result=JSON.parse(await waiting);
+    assert.ok(stopped);
+    assert.equal(result.cmd.past,phase.past);
+    assert.equal(run(["other","turn",""]),"");
+    group.tag=22;group.memoizedState={};
+    assert.equal(run(["chat","turn",""]),"{}");
+    current.updateQueue={memoCache:{data:[[[exec,{type:"reasoning",summary:"secret"}]]]}};
+    assert.equal(JSON.parse(run(["chat","turn",""])).cmd.past,phase.past);
+    route.navigation={location:{pathname:"/local/other"}};
+    assert.equal(run(["chat","turn",""]),"");
+});
+
+test("background phase cache is isolated by host, thread, turn and command", () => {
+    const key = "local\0chat\0turn";
+    const phase = {id:"local:a",summary:"Checking changes",past:"Checked changes"};
+    const data = new Map([["a",phase],["mixed:a",{...phase,summary:"Checking files",past:"Checked files"}],
+        ["other",phase],["pending","pending"]]);
+    const bindings = new Map([[key,{cacheKey:key,value:{get:()=>data}}]]);
+    const scope = {familyBindings:new Map([[{},bindings]])};
+    const provider = {type:{$$typeof:Symbol.for("react.context")},memoizedProps:{value:new Map([[1,scope]])}};
+    const current = {memoizedProps:{router:{state:{location:{pathname:"/local/different"}}}},
+        child:{tag:22,memoizedState:{},child:provider}};
+    const root = {__reactContainer$1:{stateNode:{current}}};
+    const window = {};
+    window.top=window;
+    const run=vm.runInNewContext("("+source+")",{Map,document:{getElementById:()=>root},window,location:{origin:"app://-"}});
+    const rows=JSON.parse(run(["chat","turn",""]));
+    assert.deepEqual(Object.keys(rows),["a"]);
+    assert.equal(rows.a.cached,true);
+    assert.equal(rows.a.summary,"Checking files");
+    assert.equal(run(["different","turn",""]),"{}");
+    assert.equal(run(["chat","other",""]),"");
+    bindings.clear();
+    provider.child={memoizedProps:{hostId:"local",conversationId:"chat",turnId:"turn"},
+        updateQueue:{memoCache:{data:[[[{type:"exec",callId:"a",activityPhase:phase}]]]}}};
+    assert.equal(JSON.parse(run(["chat","turn",""])).a.past,phase.past);
+    provider.child.memoizedProps.hostId="remote";
+    assert.equal(run(["chat","turn",""]),"");
+});
+
+test("watched background turn shares Desktop pending, completion and failure state", async () => {
+    const id="12345678-1234-1234-1234-123456789012", turn="12345678-1234-1234-1234-123456789013";
+    const key=["local",id,turn].join("\0"), token={id:1}, gate={};
+    const row={turnId:turn,status:"inProgress",params:{threadId:id},items:[]};
+    const chat={modelProvider:"openai",requests:[],threadRuntimeStatus:{type:"active"},
+        turnHistory:{islands:[{entries:[{value:"k"}]}],entitiesByKey:{k:row}}};
+    const manager={getConversation:k=>k===id?chat:null,getCachedConversationMetadata:()=>({latestTurnId:turn})};
+    let data=new Map(), enabled=true, resolve;
+    const signal={get:()=>data,set:v=>data=v};
+    const family={kind:"signal-family",resolve:(scope,chain,k)=>{assert.equal(k,key);return signal}};
+    const client={getFeatureGate:()=>({value:enabled})};
+    const scope={token,signalBindings:new Map([[gate,{get:()=>client}]]),
+        familyBindings:new Map([[{kind:"signal-family"},new Map([["local",{value:{get:()=>manager}}]])],
+            [family,new Map([[key,{cacheKey:key,value:signal}]])]])};
+    const route={location:{pathname:"/local/other"}};
+    const current={memoizedProps:{router:{state:route}},child:{type:{$$typeof:Symbol.for("react.context")},
+        memoizedProps:{value:new Map([[1,scope]])}}};
+    const root={__reactContainer$1:{stateNode:{current}}};
+    const calls=[];
+    const items=[{type:"assistant-message",phase:"commentary",completed:true,content:"Checking"},
+        {type:"exec",callId:"a",parsedCmd:{type:"unknown",cmd:"git status secret"}}];
+    const modules={GaA7:{appServices:{activityLabels:{generateActivityLabel(q){
+        calls.push(q);return new Promise(r=>resolve=r);
+    }}}},OMIV:{M:gate},OWtl:{u:token},Biv6:{Z:()=>false},G5p6:{j:()=>true},
+        FkWE:{f:()=>({items,status:"in_progress"})},NQNw:{c:item=>({grouping:"groupable",item})}};
+    const mock=Object.assign(k=>modules[k],{m:modules});
+    const window={};window.top=window;
+    const run=vm.runInNewContext("("+source.replace("await import(entry.src)","await Promise.resolve({__webpack_require__:mock})")+")",
+        {window,mock,Map,location:{origin:"app://-"},document:{getElementById:()=>root,documentElement:{lang:"en"},
+            scripts:[{src:"app://-/assets/348410.05d7693a3f.js"}]}});
+    const hint={Key:"a",Turn:turn,Context:"Checking",Tool:"git status"};
+    const read=()=>run([id,turn,"","background",hint]);
+    const tick=()=>new Promise(r=>setImmediate(r));
+    enabled=false;read();await tick();enabled=true;
+    chat.requests.push({});read();await tick();chat.requests=[];
+    row.safetyBuffering={showBufferingUi:true};read();await tick();delete row.safetyBuffering;
+    row.status="completed";read();await tick();row.status="inProgress";
+    read();route.location.pathname="/local/"+id;await tick();read();await tick();
+    assert.equal(calls.length,0);
+    route.location.pathname="/local/other";
+    read();read();await tick();
+    assert.equal(calls.length,1);
+    assert.equal(data.get("a"),"pending");
+    assert.deepEqual([...calls[0].tools],["git status"]);
+    assert.ok(!JSON.stringify(calls).includes("secret"));
+    resolve({summary:"Checking",past:"Checked"});await tick();
+    assert.equal(JSON.parse(await read()).a.past,"Checked");await tick();
+    assert.equal(calls.length,1);
+    hint.Key="b";
+    read();await tick();resolve(null);await tick();read();await tick();
+    assert.equal(calls.length,2);
+    assert.equal(data.get("b"),null);
+    // Offscreen turns can lose both the native projection and cache family.
+    scope.familyBindings.clear();
+    delete modules.FkWE;
+    delete modules.NQNw;
+    hint.Key="c";
+    const pending=read();await tick();
+    assert.equal(calls.length,3);
+    resolve({summary:"Checking",past:"Checked"});
+    const response=JSON.parse(await pending);
+    assert.equal(response.c.past,"Checked");
+    assert.equal(JSON.parse(await read()).c.past,"Checked");
+    assert.equal(calls.length,3);
+});

@@ -1,0 +1,7 @@
+<resources>
+    <string name="app_name" translatable="false">CoDirex</string>
+    <string name="unexpected_response">Unexpected response. Check the %1$s version on your computer.</string>
+    <string name="connection_error">Can’t reach the computer. Check the address, network and %1$s service.</string>
+    <string name="connect_help">Start %1$s on your computer, then enter the IP address and port it shows.</string>
+    <string name="settings_help">Update the IP address or port here. %1$s will still check your saved certificate.</string>
+</resources>

@@ -1,0 +1,15 @@
+pluginManagement {
+    repositories {
+        google()
+        mavenCentral()
+        gradlePluginPortal()
+    }
+}
+dependencyResolutionManagement {
+    repositories {
+        google { content { excludeGroup 'org.commonmark' } }
+        mavenCentral()
+    }
+}
+rootProject.name = 'CoDirex'
+include ':app'

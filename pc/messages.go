@@ -1,0 +1,276 @@
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+)
+
+type entry struct {
+	TurnID                     string
+	Item                       item
+	StartedAtMs, CompletedAtMs int64
+}
+
+// Desktop edits the first text part in place, retaining the file header and
+// media. Only expose messages with a single unambiguous request body.
+type editContent struct {
+	body, header string
+	media        []string
+}
+
+func (c editContent) sameAttachments(other editContent) bool {
+	return c.header == other.header && slices.Equal(c.media, other.media)
+}
+
+func editParts(raw json.RawMessage) (editContent, bool) {
+	var parts []struct{ Type, Text, Path string }
+	var content editContent
+	if json.Unmarshal(raw, &parts) != nil || len(inputReplies(raw)) != 0 {
+		return content, false
+	}
+	found := false
+	for _, p := range parts {
+		switch p.Type {
+		case "text":
+			if found {
+				return content, false
+			}
+			found = true
+			files, body := fileContext(p.Text)
+			content.body = body
+			if len(files) > 0 {
+				prefix, _, _ := strings.Cut(p.Text, "\n"+requestHeading+"\n")
+				content.header = strings.TrimRight(prefix, " \t\r\n")
+				// The native callback replaces text after the last heading.
+				if strings.Contains("\n"+body, "\n"+requestHeading) || strings.Contains("\n"+body, "\n## My request for Codex:") {
+					return content, false
+				}
+			} else if strings.HasPrefix(strings.TrimPrefix(p.Text, "\n"), fileHeading+"\n") {
+				return content, false
+			}
+		case "image", "localImage", "audio", "localAudio":
+			content.media = append(content.media, p.Type+":"+p.Path)
+		default:
+			return content, false
+		}
+	}
+	return content, found && content.body != ""
+}
+
+// Bind removal indices to the opening item shown on the phone. Ignore
+// deferred media bytes, which are not sent to Android or used for replay.
+func (e entry) offerFileEdit(m object) {
+	c, ok := editParts(e.Item.Content)
+	if !ok || c.body != m["text"] {
+		return
+	}
+	target := queuedInput{Input: e.Item.Content}
+	if _, _, ok := target.queueText(nil); !ok {
+		return
+	}
+	a := target.attachmentsForEdit()
+	names, _ := m["attachments"].([]string)
+	if a == nil || !slices.Equal(a.names, names) {
+		return
+	}
+	raw, _ := json.Marshal([]any{e.TurnID, e.Item.ID, c.header, c.media, names})
+	m["fileRevision"] = fmt.Sprintf("%x", sha256.Sum256(raw))
+}
+
+func (e entry) editable() bool {
+	if e.Item.Type != "userMessage" {
+		return false
+	}
+	_, ok := editParts(e.Item.Content)
+	return ok
+}
+
+// Fetch the persisted item, never use the clipped preview as an edit source.
+func (s *service) original(ctx context.Context, q request) (entry, object, error) {
+	if !uuid.MatchString(q.ID) || q.TurnID == "" || q.ItemID == "" {
+		return entry{}, nil, changed
+	}
+	var page struct{ Data []entry }
+	err := s.call(ctx, "thread/items/read", object{"threadId": q.ID, "turnId": q.TurnID, "itemIds": []string{q.ItemID}, "deferImages": true}, &page)
+	if err != nil {
+		return entry{}, nil, err
+	}
+	if len(page.Data) != 1 {
+		return entry{}, nil, changed
+	}
+	return page.Data[0].originalMessage(q)
+}
+
+func (e entry) originalMessage(q request) (entry, object, error) {
+	m := e.Item.display(1 << 20)
+	if e.TurnID != q.TurnID || e.Item.ID != q.ItemID || m == nil || (m["role"] != "user" && m["role"] != "assistant") {
+		return entry{}, nil, changed
+	}
+	if m["clipped"] == true {
+		return entry{}, nil, errors.New("Message exceeds 1 MiB. Open it on your computer.")
+	}
+	m["originalHash"] = fmt.Sprintf("%x", sha256.Sum256([]byte(m["text"].(string))))
+	if q.Action == "edit" {
+		e.offerFileEdit(m)
+	}
+	return e, m, nil
+}
+
+func (s *service) message(ctx context.Context, q request) (object, error) {
+	if q.Action == "edit" && s.projectionHome != "" {
+		t, err := s.read(ctx, q.ID)
+		if err != nil {
+			return nil, err
+		}
+		if rows := projectedOpening(ctx, s.projectionHome, t, q.TurnID); len(rows) == 1 && rows[0].Item.ID == q.ItemID {
+			_, m, err := rows[0].originalMessage(q)
+			return m, err
+		}
+	}
+	_, m, err := s.original(ctx, q)
+	return m, err
+}
+
+// Reverting removes the target turn too. Never discard earlier input from
+// the same turn, or guess a rollback count from a partial mobile page.
+func (s *service) validateEdit(ctx context.Context, q request, t thread) error {
+	if !uuid.MatchString(q.ID) || q.TurnID == "" || q.ItemID == "" || q.HeadID == "" {
+		return changed
+	}
+	var first struct{ Data []entry }
+	q.trace.mark("index")
+	first.Data = projectedOpening(ctx, s.projectionHome, t, q.TurnID)
+	if len(first.Data) == 0 {
+		q.trace.mark("native")
+		if err := s.call(ctx, "thread/items/list", object{"threadId": q.ID, "turnId": q.TurnID, "sortDirection": "asc", "limit": 1, "deferImages": true}, &first); err != nil {
+			return err
+		}
+	}
+	if len(first.Data) != 1 || first.Data[0].Item.ID != q.ItemID || first.Data[0].TurnID != q.TurnID {
+		return errors.New("Only the opening message of a turn can be edited.")
+	}
+	// The opening entry already includes the original unabridged text.
+	e, m, err := first.Data[0].originalMessage(q)
+	if err != nil {
+		return err
+	}
+	content, ok := editParts(e.Item.Content)
+	if e.Item.Type != "userMessage" || !ok || content.body != m["text"] || m["originalHash"] != q.OriginalHash {
+		return changed
+	}
+	if len(q.RemoveAttachments) > 0 || len(q.Files) > 0 {
+		if q.Revision == "" || m["fileRevision"] != q.Revision || q.receipt == nil {
+			return changed
+		}
+		if q.receipt.plan == nil {
+			plan, err := s.prepareFiles(ctx, q, queuedInput{Input: e.Item.Content, ClientUserMessageID: e.Item.ClientID})
+			if err != nil {
+				return err
+			}
+			q.receipt.plan = plan
+		}
+	}
+	if r := q.receipt; r != nil {
+		if r.original == nil {
+			r.original = &content
+		} else if !r.original.sameAttachments(content) {
+			return changed
+		}
+	}
+	// Check again after reading the opening so a concurrent turn cannot be discarded.
+	q.trace.mark("head")
+	current, err := s.latest(ctx, q.ID)
+	if err != nil {
+		return err
+	}
+	if current.ID != q.HeadID || current.Status == "inProgress" {
+		return changed
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (t thread) acceptsEdit() bool {
+	return (t.Status.Type == "idle" || t.Status.Type == "notLoaded") &&
+		(t.CanAcceptDirectInput == nil || *t.CanAcceptDirectInput)
+}
+
+func (s *service) replaceFrom(ctx context.Context, q request, initial thread) error {
+	receipt := &editReceipt{settings: q.Settings, thread: q.ID, target: q.TurnID, head: q.HeadID, text: q.Text}
+	receipt.done, receipt.expired = make(chan struct{}), make(chan struct{})
+	q.receipt = receipt
+	check := func(t thread) error {
+		if !t.acceptsEdit() {
+			return changed
+		}
+		return s.validateEdit(ctx, q, t)
+	}
+	if err := check(initial); err != nil {
+		if ctx.Err() != nil {
+			return errors.New("Timed out checking the original message. No edit was submitted.")
+		}
+		return err
+	}
+	if s.editor == nil {
+		return noEditor
+	}
+	s.seen[q.RequestID] = time.Now()
+	// Keep the desktop editor exclusive without blocking Stop or Send in
+	// unrelated chats while a long transcript is loading.
+	s.editing = q.ID
+	s.actions.Unlock()
+	defer func() { s.actions.Lock(); s.editing = "" }()
+	b, _ := s.rpc.(*broker)
+	q.trace.mark("find")
+	err := s.editor(ctx, q, func() error {
+		q.trace.mark("recheck")
+		t, err := s.read(ctx, q.ID)
+		if err != nil {
+			return err
+		}
+		if q.Settings != nil && (t.ModelProvider != initial.ModelProvider || t.HistoryMode != initial.HistoryMode) {
+			return changed
+		}
+		if err := check(t); err != nil {
+			if ctx.Err() != nil {
+				return errors.New("Final message check timed out. No edit was submitted.")
+			}
+			return err
+		}
+		if b != nil {
+			q.trace.mark("submit")
+			b.editReceipt.Store(receipt)
+			s.editResults.Store(q.RequestID, receipt)
+		}
+		return nil
+	})
+	if b != nil && b.editReceipt.Load() == receipt {
+		if err == nil && receipt.plan != nil && !receipt.confirmed.Load() {
+			err = uncertainEdit
+		}
+		if err == nil {
+			receipt.confirm()
+		}
+		if !errors.Is(err, uncertainEdit) || receipt.confirmed.Load() {
+			b.editReceipt.CompareAndSwap(receipt, nil)
+		}
+		requestID := q.RequestID
+		time.AfterFunc(lateEditWindow, func() {
+			b.editReceipt.CompareAndSwap(receipt, nil)
+			s.editResults.Delete(requestID)
+			close(receipt.expired)
+		})
+	}
+	if errors.Is(err, uncertainEdit) && receipt.confirmed.Load() {
+		return nil
+	}
+	return err
+}

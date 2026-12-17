@@ -1,0 +1,73 @@
+# CoDirex
+
+**Pick up your Windows Codex chats on Android.**
+
+Start a task in the ChatGPT desktop app, step away, and approve a tool request from your phone. When you return to your PC, the conversation and file changes are already there. Your PC keeps doing the work.
+
+[Download for Android and Windows](https://github.com/PP2zk/CoDirex/releases/latest) · [Pair your phone](#first-connection) · [Build Android](android/README.md) · [Report a bug](https://github.com/PP2zk/CoDirex/issues)
+
+<p align="center">
+  <a href="docs/demo/live.svg"><img src="docs/demo/live.svg" width="31%" alt="Follow a checkout fix with three expanded tool calls"></a>
+  <a href="docs/demo/queue.svg"><img src="docs/demo/queue.svg" width="31%" alt="Edit, steer or cancel a queued follow-up"></a>
+  <a href="docs/demo/review.svg"><img src="docs/demo/review.svg" width="31%" alt="Review the test result and three changed files"></a>
+</p>
+
+<p align="center"><em>Follow a task · Manage the queue · Review changes</em><br><sub>Illustrated Android screens with sample data. Tap any screen to enlarge.</sub></p>
+
+## Why CoDirex?
+
+- **Keep your existing chats.** Launch ChatGPT with CoDirex once per desktop session. Open a recent conversation from your phone, even if you haven't opened it on the PC since restarting. CoDirex loads it on demand.
+- **Connect directly.** The free, open-source native Android app talks to your Windows companion over HTTPS and secure WebSockets. Use your LAN or private VPN. You don't need a CoDirex account, relay or separate server.
+- **Follow work as it happens.** Read live replies and activity titles, expand tool calls, inspect file changes and answer questions. Enable completion notifications or switch between paired PCs.
+- **Change course from your phone.** Steer a running task, queue a follow-up or branch a chat. Preview files and add or remove attachments when editing queued or previously sent messages.
+- **Use your desktop settings.** Choose a model and reasoning effort from your PC's catalog, check usage limits and dictate a message with ChatGPT.
+
+## What changes on Windows?
+
+The companion also improves the desktop experience while your phone is disconnected. On compatible builds, long chats open with recent turns first and load older history as needed. The effort picker shows the levels each model offers, and encrypted reply suggestions can survive a desktop restart.
+
+CoDirex is an independent project unaffiliated with OpenAI. You need your own desktop installation and provider access. Provider requests, including title generation and dictation, can consume usage.
+
+## Before you connect
+
+Use Android 8+ and Windows x64 with the OpenAI.Codex desktop package. The integration targets desktop build **26.1212.2500.0** and its bundled CLI **0.178.0-alpha.5**. Other versions can break features that depend on private desktop modules.
+
+**Pair only a phone you trust with your computer.** A paired phone can read conversations, access files linked in chats, send tasks and answer approvals under your existing account and permissions. The default adapter selection includes active private IPv4 addresses even on shared Wi-Fi. Choose a trusted adapter before launching. Do not forward port 8731 to the internet.
+
+## First connection
+
+1. Download the Windows ZIP, Android APK and SHA256SUMS.txt from the same release. Compare the hashes with `Get-FileHash` in PowerShell. The Windows programs are unsigned.
+2. Extract the ZIP to a permanent folder. From that folder run `.\CoDirexLauncher.exe -Install` in PowerShell to add two Start menu shortcuts. Keep the executables, icons and notices together.
+3. Open **CoDirex Settings** and check the network selection. Save any work and quit ChatGPT completely. Start **ChatGPT with CoDirex** and note the reachable IPv4 address and port.
+4. Install the APK. Enter the PC address and port (default **8731**) on your phone and tap **Connect**. On the PC, enter the six-digit PIN shown on your phone within two minutes. Cancel unsolicited pairing requests.
+5. Try a disposable chat first. Open **Settings** on Android to enable completion notifications. Check lock-screen privacy if conversation titles are sensitive.
+
+## Operation and recovery
+
+- Keep the PC awake and the companion running. For connection failures, check the selected address, phone route and Windows firewall. After an uncertain send, check the chat before retrying.
+- In a new chat, applying a model or effort saves the desktop defaults. In an existing local chat, changing only effort stays in that chat. Switching models within a provider updates the chat and defaults.
+- The launcher uses privileged local debugging pipes to integrate with the running desktop UI. It can change history loading, effort labels, activity titles and reply suggestions. Start ChatGPT normally after quitting the integrated instance to run without these changes.
+- Local state under `%LOCALAPPDATA%\CoDirex` can include uploaded files, previews and encrypted suggestion data. Unpairing does not erase previously transferred files. To revoke a phone, select it in **CoDirex Settings → Paired devices → Unpair**.
+- For updates, quit the integrated desktop app and replace files in place. Install the new APK over the same signed package. Other application IDs require separate pairing.
+
+## Build and test
+
+On Windows x64, install Go 1.26, GNU windres for MinGW x64 and the .NET Framework 4.x C# compiler with WPF and Windows PowerShell. Use Node.js for the JavaScript tests. See the [Android build instructions](android/README.md) for Gradle and SDK versions.
+
+```powershell
+cd pc
+.\Build-CoDirex.ps1
+.\Test-Network.ps1
+.\Test-PairWindow.ps1
+node --test *.test.cjs
+$env:DIRECT_TEST_EXE = (Resolve-Path ../dist/CoDirex.exe).Path
+go test -count=1 ./...
+```
+
+Set DIRECT_TEST_CLI to the matching desktop CLI executable for isolated integration tests. Set DIRECT_JAVA_TEST to 1 for the optional Java transport check with a cached org.json JAR.
+
+## Security and licensing
+
+[Report a vulnerability privately](https://github.com/PP2zk/CoDirex/security/advisories/new). Keep PINs, tokens, private chats and personal paths out of public issues.
+
+CoDirex is [MIT licensed](LICENSE). Preserve [Windows notices](dist/NOTICE.txt) and [Android notices](android/app/src/main/assets) with redistributions. ChatGPT and Codex belong to their respective owners and are distributed separately.

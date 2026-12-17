@@ -1,0 +1,502 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"time"
+)
+
+type object = map[string]any
+type response struct {
+	ID     string
+	Method string
+	Result json.RawMessage
+	Error  *struct{ Message string }
+}
+
+// Keep the desktop's single initialized session. Only replies to IDs from
+// our unpredictable namespace are consumed here. All events, including
+// approvals and requests for user input, still go to the original desktop.
+type broker struct {
+	paging          desktopHistory
+	desktopWrite    sync.Mutex
+	previewCommand  func(context.Context) *exec.Cmd
+	usageListeners  sync.Map
+	accessProfiles  sync.Map
+	approvals       approvalState
+	tiers           sync.Map // Thread ID to configured tier. Per-turn speed overrides never enter this map.
+	predictions     predictionCache
+	suggestions     *suggestionStore
+	diffs           diffCache
+	projectionHome  string
+	dest            io.Writer
+	desktop         io.Writer
+	questions       questionState
+	write           sync.Mutex
+	prefix          string
+	index           atomic.Uint64
+	sessionRevision atomic.Uint64
+	projectRevision atomic.Uint64
+	pending         sync.Map
+	editReceipt     atomic.Pointer[editReceipt]
+	streams         sync.Map
+	compactions     sync.Map // thread ID -> current compaction
+	watchers        sync.Map
+	feeds           sync.Map
+	uploads         chan savedMessage
+}
+
+type compaction struct{ turn, item string }
+
+func (b *broker) compacting(thread, turn string) bool {
+	v, ok := b.compactions.Load(thread)
+	return ok && v.(compaction).turn == turn
+}
+
+type partial struct{ turn, id, text string }
+
+func (b *broker) observe(line []byte) {
+	if !bytes.Contains(line, []byte(`"method"`)) {
+		return
+	}
+	var e struct {
+		Method string
+		Params struct {
+			ThreadID, TurnID, ItemID, Delta string
+			Thread                          struct{ ID string }
+			Turn                            struct {
+				ID, Status  string
+				CompletedAt int64
+			}
+			Status struct{ Type string }
+			Item   struct{ ID, Type, ClientID string }
+		}
+	}
+	if json.Unmarshal(line, &e) != nil {
+		return
+	}
+	if e.Method == "account/updated" {
+		b.paging.invalidate("")
+		b.suggestions.reset("")
+		b.predictions.observe(e.Method, "", nil)
+	}
+	if e.Method == "account/rateLimits/updated" || e.Method == "account/updated" {
+		b.usageListeners.Range(func(k, _ any) bool { signal(k.(chan struct{})); return true })
+		return
+	}
+	if e.Method == "project/changed" {
+		b.projectRevision.Add(1)
+		b.broadcast("", e.Method)
+		return
+	}
+	if e.Method == "thread/project/updated" {
+		b.projectRevision.Add(1)
+	}
+	p := e.Params
+	if p.ThreadID == "" {
+		p.ThreadID = p.Thread.ID
+	}
+	if p.ThreadID == "" {
+		return
+	}
+	switch e.Method {
+	case "thread/settings/updated":
+		var change struct {
+			Params struct {
+				ThreadSettings struct {
+					accessMetadata
+					ServiceTier json.RawMessage
+				}
+			}
+		}
+		if json.Unmarshal(line, &change) == nil {
+			b.rememberTier(p.ThreadID, change.Params.ThreadSettings.ServiceTier)
+			b.rememberProfile(p.ThreadID, change.Params.ThreadSettings.accessMetadata)
+		}
+	case "thread/closed", "thread/archived":
+		b.paging.invalidate(p.ThreadID)
+		b.tiers.Delete(p.ThreadID)
+	case "thread/rolledBack", "thread/reverted", "thread/rollback":
+		b.paging.invalidate(p.ThreadID)
+	case "thread/status/changed":
+		if p.Status.Type == "notLoaded" {
+			b.tiers.Delete(p.ThreadID)
+		}
+	}
+	if e.Method == "thread/closed" || e.Method == "thread/archived" || (e.Method == "thread/status/changed" && p.Status.Type == "notLoaded") {
+		b.accessProfiles.Delete(p.ThreadID)
+	}
+	b.approvals.observe(e.Method, p.ThreadID, p.TurnID, p.Turn.ID, p.Item.Type, p.Item.ID, line)
+	if e.Method == "thread/archived" || (e.Method == "item/completed" && p.Item.Type == "userMessage") {
+		b.suggestions.reset(p.ThreadID)
+	}
+	b.predictions.observe(e.Method, p.ThreadID, line)
+	if e.Method == "turn/diff/updated" && p.TurnID != "" {
+		var update struct{ Params struct{ Diff *string } }
+		if json.Unmarshal(line, &update) == nil && update.Params.Diff != nil {
+			b.diffs.replace(p.ThreadID, p.TurnID, *update.Params.Diff)
+		}
+	}
+	b.observeQuestions(e.Method, p.ThreadID, p.TurnID, p.Turn.ID, p.Item.Type, line)
+	v, _ := b.streams.Load(p.ThreadID)
+	prev, _ := v.(partial)
+	// A persisted contextCompaction has no lifecycle status. Only a live
+	// start event can activate the indicator, never an older history page.
+	switch e.Method {
+	case "item/started":
+		if p.Item.Type == "contextCompaction" && p.TurnID != "" && p.Item.ID != "" {
+			b.compactions.Store(p.ThreadID, compaction{p.TurnID, p.Item.ID})
+		}
+	case "item/completed":
+		if p.Item.Type == "contextCompaction" {
+			b.compactions.CompareAndDelete(p.ThreadID, compaction{p.TurnID, p.Item.ID})
+		}
+	case "thread/compacted":
+		if b.compacting(p.ThreadID, p.TurnID) {
+			b.compactions.Delete(p.ThreadID)
+		}
+	case "turn/completed":
+		if p.Turn.ID == "" || b.compacting(p.ThreadID, p.Turn.ID) {
+			b.compactions.Delete(p.ThreadID)
+		}
+	case "turn/started", "thread/closed", "thread/archived", "thread/reverted":
+		b.compactions.Delete(p.ThreadID)
+	case "thread/status/changed":
+		if p.Status.Type == "idle" || p.Status.Type == "notLoaded" || p.Status.Type == "systemError" {
+			b.compactions.Delete(p.ThreadID)
+		}
+	}
+	switch e.Method {
+	case "item/agentMessage/delta":
+		if p.TurnID != prev.turn || p.ItemID != prev.id {
+			prev = partial{p.TurnID, p.ItemID, ""}
+		}
+		if len(prev.text) < 48<<10 {
+			prev.text = clip(prev.text+p.Delta, 48<<10)
+			b.streams.Store(p.ThreadID, prev)
+		}
+	case "item/completed":
+		if p.Item.Type == "userMessage" && uuid.MatchString(p.Item.ClientID) && uuid.MatchString(p.ThreadID) {
+			// Never wait for a nested RPC on the desktop output reader.
+			select {
+			case b.uploads <- savedMessage{p.ThreadID, p.TurnID, p.Item.ID, p.Item.ClientID}:
+			default:
+			}
+		}
+		if p.Item.ID == prev.id {
+			b.streams.Delete(p.ThreadID)
+		}
+	case "turn/completed":
+		b.streams.Delete(p.ThreadID)
+		if p.Turn.Status == "completed" && p.Turn.ID != "" {
+			b.watchers.Range(func(_, value any) bool {
+				select {
+				case value.(chan completionEvent) <- completionEvent{p.ThreadID, p.Turn.ID, p.Turn.CompletedAt}:
+				default: // A slow subscriber can still reconcile via snapshot.
+				}
+				return true
+			})
+		}
+		b.signalWatchers()
+	case "turn/started", "thread/readState/changed":
+		b.signalWatchers()
+	}
+	b.broadcast(p.ThreadID, e.Method)
+}
+
+func (b *broker) live(id, turn string) object {
+	if v, ok := b.streams.Load(id); ok {
+		p := v.(partial)
+		if p.turn == turn && p.text != "" {
+			return p.message()
+		}
+	}
+	return nil
+}
+
+func (p partial) message() object {
+	return object{"id": p.id, "sourceTurn": p.turn, "role": "assistant", "text": p.text, "streaming": true, "clipped": len(p.text) > 48<<10}
+}
+
+func newBroker(dest io.Writer) *broker {
+	var seed [16]byte
+	rand.Read(seed[:])
+	return &broker{uploads: make(chan savedMessage, 64), dest: dest, prefix: "direct-" + hex.EncodeToString(seed[:]) + "-"}
+}
+func (b *broker) send(line []byte) error {
+	b.write.Lock()
+	defer b.write.Unlock()
+	_, err := b.dest.Write(line)
+	return err
+}
+func (b *broker) call(ctx context.Context, method string, params object, out any) error {
+	id := fmt.Sprintf("%s%d", b.prefix, b.index.Add(1))
+	return b.callWithID(ctx, id, method, params, out)
+}
+func (b *broker) callWithID(ctx context.Context, id, method string, params object, out any) error {
+	line, err := json.Marshal(object{"id": id, "method": method, "params": params})
+	if err != nil {
+		return err
+	}
+	ch := make(chan response, 1)
+	b.pending.Store(id, ch)
+	defer b.pending.Delete(id)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := b.send(append(line, '\n')); err != nil {
+		return err
+	}
+	select {
+	case <-ctx.Done():
+		return errors.New("Desktop did not respond. Check the chat before retrying.")
+	case r := <-ch:
+		if r.Error != nil {
+			return fmt.Errorf("%s: %s", method, clip(r.Error.Message, 300))
+		}
+		if out == nil {
+			return nil
+		}
+		return json.Unmarshal(r.Result, out)
+	}
+}
+func (b *broker) consume(line []byte) bool {
+	// Start/resume/fork replies carry the configured service tier that thread/read omits.
+	if bytes.Contains(line, []byte(`"serviceTier"`)) && bytes.Contains(line, []byte(`"thread"`)) {
+		var reply struct {
+			Result struct {
+				accessMetadata
+				Thread      struct{ ID string }
+				ServiceTier json.RawMessage
+			}
+		}
+		if json.Unmarshal(line, &reply) == nil && reply.Result.Thread.ID != "" {
+			b.rememberProfile(reply.Result.Thread.ID, reply.Result.accessMetadata)
+			if b.rememberTier(reply.Result.Thread.ID, reply.Result.ServiceTier) {
+				b.broadcast(reply.Result.Thread.ID, "thread/settings/updated")
+			}
+		}
+	}
+	b.suggestions.reply(line)
+	b.predictions.sampleReply(b, line)
+	if receipt := b.editReceipt.Load(); receipt != nil && !bytes.Contains(line, []byte(`"method"`)) {
+		receipt.reply(line)
+	}
+	if !bytes.Contains(line, []byte(`"method"`)) && bytes.Contains(line, []byte(`"error"`)) {
+		b.questionError(line)
+	}
+	if !bytes.Contains(line, []byte(b.prefix)) {
+		b.observe(line)
+		return false
+	}
+	var r response
+	if json.Unmarshal(line, &r) != nil || r.Method != "" || !strings.HasPrefix(r.ID, b.prefix) {
+		return false
+	}
+	if ch, ok := b.pending.LoadAndDelete(r.ID); ok {
+		ch.(chan response) <- r
+	}
+	// Also drop late replies after a phone disconnected.
+	return true
+}
+
+func lines(src io.Reader, fn func([]byte) error) error {
+	in := bufio.NewReaderSize(src, 64<<10)
+	for {
+		line, err := in.ReadBytes('\n')
+		if len(line) > 0 {
+			if e := fn(line); e != nil {
+				return e
+			}
+		}
+		if err != nil {
+			if err == io.EOF {
+				return nil
+			}
+			return err
+		}
+	}
+}
+
+// Desktop may omit the initialized notification. Match the reply to the
+// client's actual initialize request, keeping numeric and string IDs distinct.
+type handshake struct {
+	mu   sync.Mutex
+	id   json.RawMessage
+	done bool
+}
+
+func (h *handshake) request(line []byte) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.done || h.id != nil {
+		return
+	}
+	var m struct {
+		ID     json.RawMessage
+		Method string
+	}
+	if json.Unmarshal(line, &m) == nil && m.Method == "initialize" && len(m.ID) > 0 && !bytes.Equal(m.ID, []byte("null")) {
+		h.id = m.ID
+	}
+}
+
+func (h *handshake) reply(line []byte) (bool, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.done || h.id == nil {
+		return false, nil
+	}
+	var m struct {
+		ID, Result, Error json.RawMessage
+		Method            string
+	}
+	if json.Unmarshal(line, &m) != nil || m.Method != "" || !bytes.Equal(h.id, m.ID) {
+		return false, nil
+	}
+	if len(m.Error) > 0 && !bytes.Equal(m.Error, []byte("null")) {
+		h.done = true
+		return false, errors.New("Codex rejected desktop initialization. Check the desktop startup error.")
+	}
+	if len(m.Result) == 0 || m.Result[0] != '{' {
+		return false, nil
+	}
+	h.done = true
+	return true, nil
+}
+
+func run(real string, args []string, addr string) error {
+	cmd := exec.Command(real, args...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	cmd.Stderr = os.Stderr
+	// Do not recursively select CoDirex for a nested CLI.
+	os.Unsetenv("CODEX_CLI_PATH")
+	os.Unsetenv("DIRECT_REAL_CLI")
+	os.Unsetenv("DIRECT_BIND")
+	os.Unsetenv("DIRECT_STATUS")
+	editPipe := os.Getenv("DIRECT_EDIT_PIPE")
+	os.Unsetenv("DIRECT_EDIT_PIPE")
+	disableHistory := os.Getenv("CODIREX_DESKTOP_HISTORY") == "off"
+	os.Unsetenv("CODIREX_DESKTOP_HISTORY")
+	if !slices.Contains(args, "app-server") || slices.Contains(args, "--listen") || addr == "" {
+		cmd.Stdin = os.Stdin
+		cmd.Stdout = os.Stdout
+		return cmd.Run()
+	}
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return err
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return err
+	}
+	if err = cmd.Start(); err != nil {
+		return err
+	}
+	b := newBroker(stdin)
+	b.desktop = os.Stdout
+	b.suggestions = newSuggestionStore(editPipe)
+	b.previewCommand = func(ctx context.Context) *exec.Cmd {
+		return exec.CommandContext(ctx, real, args...)
+	}
+	var init handshake
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		defer stdin.Close()
+		defer cancel()
+		err := lines(os.Stdin, func(line []byte) error {
+			init.request(line)
+			return b.forwardDesktop(line)
+		})
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+		}
+	}()
+	err = lines(stdout, func(line []byte) error {
+		if b.consume(line) {
+			return nil
+		}
+		b.paging.reply(line)
+		if ready, failure := init.reply(line); failure != nil {
+			report("CoDirex unavailable: " + failure.Error())
+		} else if ready {
+			b.projectionHome = localProjectionHome(line)
+			if !disableHistory && b.projectionHome != "" {
+				b.paging.enable(b.projectionHome)
+			}
+			go b.watchUploads(ctx)
+			go func() {
+				if err := serve(ctx, addr, b, editPipe); err != nil {
+					report("CoDirex unavailable: " + err.Error())
+				}
+			}()
+		}
+		return b.writeDesktop(line)
+	})
+	cancel()
+	if err != nil {
+		stdin.Close()
+		stdout.Close()
+	}
+	wait := cmd.Wait()
+	if err != nil {
+		return err
+	}
+	return wait
+}
+
+var statusFile string
+
+func report(s string) {
+	if statusFile != "" {
+		_ = os.WriteFile(statusFile, []byte(s+"\n"), 0600)
+	}
+	fmt.Fprintln(os.Stderr, "CoDirex:", s)
+}
+func main() {
+	if len(os.Args) == 2 && os.Args[1] == "--codirex-desktop" {
+		statusFile = os.Getenv("DIRECT_STATUS")
+		if err := launchDesktop(); err != nil {
+			report("Desktop launcher: " + err.Error())
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) > 1 && (os.Args[1] == "--codirex-devices" || os.Args[1] == "--codirex-unpair") {
+		if err := deviceCommand(os.Args[1:]); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
+	real := os.Getenv("DIRECT_REAL_CLI")
+	statusFile = os.Getenv("DIRECT_STATUS")
+	if real == "" {
+		fmt.Fprintln(os.Stderr, "Run CoDirexLauncher.exe to connect CoDirex to your desktop.")
+		return
+	}
+	if err := run(real, os.Args[1:], os.Getenv("DIRECT_BIND")); err != nil {
+		if e, ok := err.(*exec.ExitError); ok {
+			os.Exit(e.ExitCode())
+		}
+		report(err.Error())
+		time.Sleep(50 * time.Millisecond)
+		os.Exit(1)
+	}
+}

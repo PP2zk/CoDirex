@@ -1,0 +1,30 @@
+#define MAJOR 0
+#define MINOR 3
+#define PATCH 0
+#define STRINGIFY(x) #x
+#define STR(x) STRINGIFY(x)
+#define VERSION_TEXT STR(MAJOR) "." STR(MINOR) "." STR(PATCH)
+
+1 VERSIONINFO
+FILEVERSION MAJOR,MINOR,PATCH,0
+PRODUCTVERSION MAJOR,MINOR,PATCH,0
+FILEOS 0x40004
+FILETYPE 1
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "FileDescription", "CoDirex desktop companion"
+            VALUE "FileVersion", VERSION_TEXT
+            VALUE "InternalName", "CoDirex"
+            VALUE "OriginalFilename", "CoDirex.exe"
+            VALUE "ProductName", "CoDirex"
+            VALUE "ProductVersion", VERSION_TEXT
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END
