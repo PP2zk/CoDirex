@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"github.com/Microsoft/go-winio"
@@ -14,7 +15,7 @@ import (
 
 func newQuestionPipe(t *testing.T) net.Listener {
 	t.Helper()
-	pipe := fmt.Sprintf("\\\\.\\pipe\\CoDirex-question-test-%d-%d", os.Getpid(), time.Now().UnixNano())
+	pipe := fmt.Sprintf("\\\\.\\pipe\\CoDirex-question-test-%d-%s", os.Getpid(), rand.Text())
 	ln, err := winio.ListenPipe(pipe, nil)
 	if err != nil {
 		t.Fatal(err)

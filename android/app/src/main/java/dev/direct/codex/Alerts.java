@@ -141,7 +141,12 @@ public final class Alerts extends Service {
              (Build.VERSION.SDK_INT>=29 && old.hasUserSetImportance()) ||
              !Objects.equals(old.getSound(),android.provider.Settings.System.DEFAULT_NOTIFICATION_URI) ||
              old.shouldVibrate() || old.shouldShowLights() || !old.canShowBadge())) return LEGACY;
-        manager.createNotificationChannel(new NotificationChannel(DONE,"Completed chats",NotificationManager.IMPORTANCE_HIGH));
+        if (current==null) {
+            NotificationChannel channel=new NotificationChannel(DONE,"Completed chats",NotificationManager.IMPORTANCE_HIGH);
+            channel.setSound(null,null);
+            channel.enableVibration(false);
+            manager.createNotificationChannel(channel);
+        }
         if (old!=null) manager.deleteNotificationChannel(LEGACY);
         return DONE;
     }

@@ -2,7 +2,7 @@
  <ScrollViewer Background="{Binding Background, RelativeSource={RelativeSource AncestorType=Window}}" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
  <StackPanel Margin="24">
   <TextBlock Text="Phone connection" FontSize="23" FontWeight="SemiBold"/>
-  <TextBlock Margin="0,9,0,18" TextWrapping="Wrap" Text="Includes active private IPv4 addresses on LAN, VPN and virtual adapters, even on public Wi-Fi. Only use networks you trust."/>
+  <TextBlock Margin="0,9,0,18" TextWrapping="Wrap" Text="Includes private IPv4 and Tailscale addresses, even on public Wi-Fi. Only use networks you trust."/>
   <DockPanel Margin="0,0,0,6">
    <Button Name="RefreshDevices" IsEnabled="False" Content="Refresh" DockPanel.Dock="Right" HorizontalAlignment="Right" Padding="8,3" Background="Transparent" BorderThickness="0" Foreground="#076454">
     <Button.Template>
@@ -20,7 +20,11 @@
   </DockPanel>
   <DockPanel Margin="0,0,0,6">
    <Button Name="Unpair" DockPanel.Dock="Right" Margin="8,0,0,0" Padding="12,7" Foreground="#A8302B" Background="#FFEFEc" BorderThickness="0" IsEnabled="False">Unpair</Button>
-   <ComboBox Name="Devices" DisplayMemberPath="Label" Padding="8,7" FontSize="13"/>
+   <ComboBox Name="Devices" Padding="8,7" FontSize="13" TextSearch.TextPath="Label">
+    <ComboBox.ItemTemplate>
+     <DataTemplate><TextBlock Text="{Binding Label}" TextWrapping="Wrap" MaxWidth="300"/></DataTemplate>
+    </ComboBox.ItemTemplate>
+   </ComboBox>
   </DockPanel>
   <TextBlock Name="DeviceHint" Text="Loading paired devices..." TextWrapping="Wrap" Margin="0,0,0,18" FontSize="12" Foreground="#566761"/>
   <TextBlock FontWeight="SemiBold" Text="Default adapter"/>

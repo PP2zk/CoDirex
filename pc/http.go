@@ -37,13 +37,21 @@ func (a api) route(r *http.Request) (int, object) {
 			return fail(400, "Invalid pairing request.")
 		}
 		ip, _, _ := net.SplitHostPort(r.RemoteAddr)
+		body.model = phoneModel(r.Header.Get("X-CoDirex-Model"))
+		body.phoneTag = phoneHint(r.Header.Get("X-CoDirex-Phone"))
 		return a.pair(body, ip)
 	}
 	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	if !ok || token == "" {
 		return fail(401, "Missing pairing token.")
 	}
-	switch a.access(token) {
+	var tag, model, code string
+	if r.URL.Path == "/threads" || r.URL.Path == "/chat/slice" {
+		model = phoneModel(r.Header.Get("X-CoDirex-Model"))
+		code = phoneModel(r.Header.Get("X-CoDirex-Model-Code"))
+		tag = phoneHint(r.Header.Get("X-CoDirex-Phone"))
+	}
+	switch a.accessWithPhone(token, tag, model, code) {
 	case 503:
 		return fail(503, "Pairing data unavailable. Try again.")
 	case 401:

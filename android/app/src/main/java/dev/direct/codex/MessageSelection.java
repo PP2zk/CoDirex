@@ -1,7 +1,5 @@
 package dev.direct.codex;
 
-import android.content.ClipData;
-import android.content.ClipboardManager;
 import android.graphics.*;
 import android.graphics.drawable.Drawable;
 import android.icu.text.BreakIterator;
@@ -15,7 +13,10 @@ import android.widget.TextView;
 final class MessageSelection extends ActionMode.Callback2
         implements View.OnTouchListener, View.OnAttachStateChangeListener {
     private final Ui ui;
-    private TextView text;
+    private TextView text,pressed;
+    private boolean tap;
+    private float tapX,tapY;
+    private final ViewTreeObserver.OnScrollChangedListener scroll=this::reposition;
     private View overlayHost;
     private int start,end,drag;
     private float downX,downY,grabX,grabY;
@@ -41,13 +42,28 @@ final class MessageSelection extends ActionMode.Callback2
         });
     }
 
-    boolean active() {return text!=null;}
+    boolean active() {return text!=null || pressed!=null;}
+
+    private void reposition() {
+        if (mode==null) return;
+        overlay.invalidateSelf();
+        mode.invalidateContentRect();
+    }
+
+    private void cancelPress() {
+        if (pressed==null) return;
+        pressed.removeCallbacks(press);
+        if (pressed!=text) pressed.removeOnAttachStateChangeListener(this);
+        pressed=null;
+    }
 
     void clear() {
+        cancelPress();
+        tap=false;
         if (text==null) return;
         TextView old=text;
         text=null;
-        old.removeCallbacks(press);
+        old.getViewTreeObserver().removeOnScrollChangedListener(scroll);
         old.removeOnAttachStateChangeListener(this);
         if (old.getParent()!=null) old.getParent().requestDisallowInterceptTouchEvent(false);
         if (overlayHost!=null) overlayHost.getOverlay().remove(overlay);
@@ -60,50 +76,58 @@ final class MessageSelection extends ActionMode.Callback2
     }
 
     @Override public void onViewAttachedToWindow(View view) {}
-    @Override public void onViewDetachedFromWindow(View view) {if (view==text) clear();}
+    @Override public void onViewDetachedFromWindow(View view) {
+        if (view==text) clear();
+        else if (view==pressed) cancelPress();
+    }
 
     @Override public boolean onTouch(View view,MotionEvent e) {
         if (e.getActionMasked()==MotionEvent.ACTION_DOWN) {
-            clear();
-            text=(TextView)view;
-            text.addOnAttachStateChangeListener(this);
+            cancelPress();
+            pressed=(TextView)view;
+            if (pressed!=text) pressed.addOnAttachStateChangeListener(this);
             downX=e.getX();downY=e.getY();
-            text.postDelayed(press,ViewConfiguration.getLongPressTimeout());
+            pressed.postDelayed(press,ViewConfiguration.getLongPressTimeout());
             return true;
         }
-        if (view!=text) return false;
+        if (holding && view==text) {
+            if (e.getActionMasked()==MotionEvent.ACTION_MOVE) {
+                int offset=text.getOffsetForPosition(e.getX(),e.getY());
+                if (offset>end) show(start,offset);
+                else if (offset>=0 && offset<start) show(offset,end);
+            } else if (e.getActionMasked()!=MotionEvent.ACTION_POINTER_UP) {
+                holding=false;
+                text.getParent().requestDisallowInterceptTouchEvent(false);
+            }
+            return true;
+        }
+        if (view!=pressed) return false;
         switch(e.getActionMasked()) {
             case MotionEvent.ACTION_MOVE:
-                if (holding) {
-                    int offset=text.getOffsetForPosition(e.getX(),e.getY());
-                    if (offset>end) show(start,offset);
-                    else if (offset>=0 && offset<start) show(offset,end);
-                } else if (Math.hypot(e.getX()-downX,e.getY()-downY)>ViewConfiguration.get(ui).getScaledTouchSlop()) clear();
+                if (moved(e)) cancelPress();
                 break;
             case MotionEvent.ACTION_UP:
-                if (!holding) {
-                    ClickableSpan hit=null;
-                    if (Math.hypot(e.getX()-downX,e.getY()-downY)<=ViewConfiguration.get(ui).getScaledTouchSlop()
-                        && e.getEventTime()-e.getDownTime()<ViewConfiguration.getLongPressTimeout()) {
-                        hit=linkAt(e.getX(),e.getY());
-                        if (hit!=null && hit!=linkAt(downX,downY)) hit=null;
-                    }
+                ClickableSpan hit=null;
+                if (!moved(e) && e.getEventTime()-e.getDownTime()<ViewConfiguration.getLongPressTimeout()) {
+                    hit=linkAt(pressed,e.getX(),e.getY());
+                    if (hit!=null && hit!=linkAt(pressed,downX,downY)) hit=null;
                     clear();
-                    if (hit!=null) hit.onClick(view);
-                } else {
-                    holding=false;
-                    text.getParent().requestDisallowInterceptTouchEvent(false);
-                }
+                } else cancelPress();
+                if (hit!=null) hit.onClick(view);
                 break;
             case MotionEvent.ACTION_POINTER_DOWN:
-            case MotionEvent.ACTION_CANCEL: clear(); break;
+            case MotionEvent.ACTION_CANCEL: cancelPress(); break;
         }
         return true;
     }
 
+    private boolean moved(MotionEvent e) {
+        return Math.hypot(e.getX()-downX,e.getY()-downY)>ViewConfiguration.get(ui).getScaledTouchSlop();
+    }
+
     // TextView's nearest offset can snap a tap in empty space to the last link.
     // Use the painted range so wrapping, trailing whitespace and RTL runs agree.
-    private ClickableSpan linkAt(float px,float py) {
+    private ClickableSpan linkAt(TextView text,float px,float py) {
         Layout layout=text.getLayout();
         if (layout==null || !(text.getText() instanceof Spanned spans)) return null;
         int x=(int)px-text.getTotalPaddingLeft()+text.getScrollX();
@@ -123,7 +147,12 @@ final class MessageSelection extends ActionMode.Callback2
     }
 
     private void selectWord() {
-        if (text==null || !text.isAttachedToWindow() || text.getLayout()==null || text.length()==0) {clear();return;}
+        TextView target=pressed;
+        cancelPress();
+        if (target==null || !target.isAttachedToWindow() || target.getLayout()==null || target.length()==0) return;
+        clear();
+        text=target;
+        text.addOnAttachStateChangeListener(this);
         int at=text.getOffsetForPosition(downX,downY);
         if (at<0) {clear();return;}
         Layout layout=text.getLayout();
@@ -141,6 +170,7 @@ final class MessageSelection extends ActionMode.Callback2
     private void show(int from,int to) {
         start=from;end=to;
         if (mode==null) {
+            text.getViewTreeObserver().addOnScrollChangedListener(scroll);
             overlayHost=text.getRootView();
             overlay.setBounds(0,0,overlayHost.getWidth(),overlayHost.getHeight());
             overlayHost.getOverlay().add(overlay);
@@ -157,17 +187,27 @@ final class MessageSelection extends ActionMode.Callback2
         if (text==null || mode==null) return false;
         int action=e.getActionMasked();
         if (action==MotionEvent.ACTION_DOWN) {
-            if (!locate()) {clear();return false;}
+            // Wait for a tap before dismissing. The parent may take over a scroll.
+            tap=true;
+            tapX=e.getRawX();tapY=e.getRawY();
+            if (!locate()) return false;
             float x=e.getRawX(),y=e.getRawY();
             double a=Math.hypot(x-left.x,y-left.y),b=Math.hypot(x-right.x,y-right.y);
-            if (Math.min(a,b)>ui.dp(18)) {clear();return false;}
+            if (Math.min(a,b)>ui.dp(18)) return false;
+            tap=false;
             drag=a<b?-1:1;
             PointF point=drag<0?left:right;
             grabX=point.x-x;grabY=point.y-y-ui.dp(6);
             mode.hide(1500);
             return true;
         }
-        if (drag==0) return false;
+        if (drag==0) {
+            if (action==MotionEvent.ACTION_CANCEL || action==MotionEvent.ACTION_POINTER_DOWN ||
+                Math.hypot(e.getRawX()-tapX,e.getRawY()-tapY)>ViewConfiguration.get(ui).getScaledTouchSlop())
+                tap=false;
+            if (tap && action==MotionEvent.ACTION_UP && pressed==null) clear();
+            return false;
+        }
         if (action==MotionEvent.ACTION_MOVE) {
             text.getLocationOnScreen(pos);
             int offset=text.getOffsetForPosition(e.getRawX()+grabX-pos[0],e.getRawY()+grabY-pos[1]);
@@ -211,8 +251,10 @@ final class MessageSelection extends ActionMode.Callback2
             canvas.drawPath(path,paint);
             canvas.restore();
             paint.setColor(Ui.GREEN);
-            canvas.drawCircle(left.x,left.y,ui.dp(5),paint);
-            canvas.drawCircle(right.x,right.y,ui.dp(5),paint);
+            for (PointF point:new PointF[]{left,right}) {
+                if (point.x>=visible.left && point.x<=visible.right && point.y>=visible.top && point.y<=visible.bottom)
+                    canvas.drawCircle(point.x,point.y,ui.dp(5),paint);
+            }
             canvas.restore();
         }
         @Override public void setAlpha(int alpha) {}
@@ -238,8 +280,7 @@ final class MessageSelection extends ActionMode.Callback2
         if (text==null) return false;
         if (item.getItemId()==android.R.id.selectAll) show(0,text.length());
         else if (item.getItemId()==android.R.id.copy) {
-            ui.getSystemService(ClipboardManager.class).setPrimaryClip(
-                ClipData.newPlainText("Message",text.getText().subSequence(start,end).toString()));
+            ui.copyMessage(text.getText().subSequence(start,end).toString());
             clear();
         } else return false;
         return true;

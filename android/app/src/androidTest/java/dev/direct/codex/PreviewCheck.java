@@ -97,11 +97,33 @@ final class PreviewCheck {
         }
     }
 
+    private static void copyBlocks(Ui ui) {
+        String title="I built an open-source Android app that connects directly to a desktop";
+        String[] expected={title,"if (ok) {\n    run();\n}","中文  text","a\n\nb"};
+        android.widget.LinearLayout row=ui.box(false);
+        new Markdown(ui).render(row,"## 3. Title\n\n~~~text\n"+title+"\n~~~\n\n## 4. Body\n\n"+
+            "~~~java\n"+expected[1]+"\n~~~\n\n~~~\n"+expected[2]+"\n~~~\n\n    a\n\n    b\n");
+        android.content.ClipboardManager clipboard=ui.getSystemService(android.content.ClipboardManager.class);
+        int count=0;
+        for (int i=0;i<row.getChildCount();i++) {
+            if (!(row.getChildAt(i) instanceof android.widget.LinearLayout card)) continue;
+            android.view.ViewGroup header=(android.view.ViewGroup)card.getChildAt(0);
+            android.view.View copy=header.getChildAt(header.getChildCount()-1);
+            if (!"Copy block".contentEquals(copy.getContentDescription()) || !copy.performClick() ||
+                !expected[count].contentEquals(clipboard.getPrimaryClip().getItemAt(0).getText()))
+                throw new AssertionError("Copy block "+count);
+            count++;
+        }
+        if (count!=expected.length) throw new AssertionError("Missing copy buttons");
+    }
+
     static void run(Instrumentation test,String fixture) throws Exception {
         Ui ui=(Ui)test.startActivitySync(new Intent(test.getTargetContext(),MainActivity.class)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
         try {
             if (fixture!=null) read(test,ui,fixture);
+            test.waitForIdleSync();
+            test.runOnMainSync(()->copyBlocks(ui));
             test.runOnMainSync(()->{
                 android.widget.LinearLayout row=ui.box(false);
                 List<String> opened=new ArrayList<>();

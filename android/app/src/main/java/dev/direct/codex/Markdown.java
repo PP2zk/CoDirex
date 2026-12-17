@@ -164,12 +164,14 @@ final class Markdown {
     private void code(LinearLayout wrap,Node n) {
         LinearLayout box=ui.fill(wrap,ui.box(false));
         box.setBackground(ui.shape(0xff192d2b,14,0));
-        ui.padding(box,14,12);
-        if (n instanceof FencedCodeBlock f && !f.getInfo().isEmpty()) {
-            ui.fill(box,ui.single(f.getInfo(),12,0xffa6d5cb,true));
-            ui.gap(box,6);
-        }
-        TextView code=text(literal(n),14,0xfff2faf6);
+        box.setPadding(ui.dp(14),0,ui.dp(4),ui.dp(12));
+        String content=literal(n);
+        String language=n instanceof FencedCodeBlock f?f.getInfo():"";
+        LinearLayout header=ui.fill(box,ui.box(true));
+        ui.flex(header,ui.single(language,12,0xffa6d5cb,true));
+        header.addView(ui.icon("copy","Copy block",0xffa6d5cb,()->ui.copyMessage(content)));
+        TextView code=text(content,14,0xfff2faf6);
+        code.setPadding(0,0,ui.dp(10),0);
         code.setTypeface(Typeface.MONOSPACE);
         ui.fill(box,new HorizontalScrollView(ui)).addView(code,WRAP,WRAP);
     }

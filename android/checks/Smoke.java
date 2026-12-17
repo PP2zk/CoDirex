@@ -4,8 +4,17 @@ import org.json.JSONObject;
 
 public final class Smoke {
     static void checkEndpoint() throws Exception {
+        String modelLabel=java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(
+            "Xiaomi 14 Pro".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        if(!modelLabel.equals(Pc.modelHeader("xiaomi","14 Pro")) ||
+           !modelLabel.equals(Pc.modelHeader("Xiaomi","Xiaomi 14 Pro")) ||
+           Pc.modelHeader("Xiaomi","unknown")!=null) throw new AssertionError("Phone model label");
         if (!Pc.originalHash("\u91cd\u53d1\n  ").equals("1776fd29a40674b27a5a76e1060f77e0c7c14eff3dfca3087d3b97b3179e369b"))
             throw new AssertionError("Edit hash must preserve Unicode and whitespace");
+        if(!Pc.modelHeader(null,"Example Phone").equals(Pc.marketHeader("EX123"," Example Phone ")) ||
+           Pc.marketHeader("EX123","EX123")!=null || Pc.marketHeader("code","unknown")!=null ||
+           Pc.marketHeader("code"," ")!=null || Pc.marketHeader("code",null)!=null)
+            throw new AssertionError("Phone market name");
         String ip = "192.0.2.175";
         if (!Pc.normalize(ip).equals(ip + ":8731")) throw new AssertionError("Default port");
         for (String port : new String[]{"1", "8731", "54321", "65535"}) {

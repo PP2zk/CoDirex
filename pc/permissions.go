@@ -8,7 +8,9 @@ import (
 	"maps"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
+	"time"
 )
 
 type accessMetadata struct {
@@ -131,7 +133,13 @@ func (b *broker) permissionMode(id string) string {
 	return ""
 }
 
-func (s *service) permissionModes(ctx context.Context, cwd string) ([]permissionMode, error) {
+type permissionCatalog struct {
+	modes          []permissionMode
+	desktopAsk     bool
+	requiredModels []string
+}
+
+func (s *service) permissionModes(ctx context.Context, cwd string) (*permissionCatalog, error) {
 	profiles, err := s.profiles(ctx, cwd)
 	if err != nil {
 		return nil, err
@@ -140,6 +148,7 @@ func (s *service) permissionModes(ctx context.Context, cwd string) ([]permission
 		Requirements struct {
 			AllowedApprovalPolicies   []json.RawMessage
 			AllowedApprovalsReviewers []string
+			AutoReview                struct{ RequiredOnModels []string }
 		}
 	}
 	if err := s.call(ctx, "configRequirements/read", nil, &cfg); err != nil {
@@ -147,8 +156,15 @@ func (s *service) permissionModes(ctx context.Context, cwd string) ([]permission
 	}
 	modes := standardModes()
 	rules := cfg.Requirements
+	catalog := &permissionCatalog{requiredModels: rules.AutoReview.RequiredOnModels}
 	for i := range modes {
 		m := &modes[i]
+		if m.ID == "default" {
+			catalog.desktopAsk = (rules.AllowedApprovalPolicies == nil || slices.ContainsFunc(rules.AllowedApprovalPolicies, func(raw json.RawMessage) bool {
+				return (accessMetadata{ApprovalPolicy: raw}).access().policy == "desktop-ask"
+			})) && (rules.AllowedApprovalsReviewers == nil || slices.Contains(rules.AllowedApprovalsReviewers, "user")) &&
+				slices.ContainsFunc(profiles, func(p profileOption) bool { return p.ID == ":workspace" && p.Allowed })
+		}
 		if rules.AllowedApprovalPolicies != nil && !slices.ContainsFunc(rules.AllowedApprovalPolicies, func(raw json.RawMessage) bool {
 			var policy string
 			return json.Unmarshal(raw, &policy) == nil && policy == m.access.policy
@@ -168,7 +184,8 @@ func (s *service) permissionModes(ctx context.Context, cwd string) ([]permission
 			modes = append(modes, permissionMode{"profile:" + p.ID, p.ID, p.Description, p.Allowed, currentAccess{profile: p.ID}})
 		}
 	}
-	return modes, nil
+	catalog.modes = modes
+	return catalog, nil
 }
 
 func modeParams(modes []permissionMode, id string) (object, error) {
@@ -185,12 +202,16 @@ func modeParams(modes []permissionMode, id string) (object, error) {
 	return nil, errors.New("Permission mode unavailable or restricted by policy.")
 }
 
-func (s *service) newChatPermissions(ctx context.Context, cwd, profile string) (object, error) {
-	modes, err := s.permissionModes(ctx, cwd)
+func (s *service) newChatPermissions(ctx context.Context, cwd string, q request) (object, error) {
+	catalog, err := s.permissionModes(ctx, cwd)
 	if err != nil {
 		return nil, err
 	}
-	return modeParams(modes, profile)
+	if q.Profile == "" {
+		_, fields, err := s.computerDefault(ctx, catalog, cwd, q.Settings)
+		return fields, err
+	}
+	return modeParams(catalog.modes, q.Profile)
 }
 
 // thread/read does not report the permission profile. Use the server's
@@ -208,11 +229,17 @@ func (s *service) permissions(ctx context.Context, q request) (object, error) {
 			}
 			roots = []string{filepath.Join(base, "chat-"+rand.Text())}
 		}
-		modes, err := s.permissionModes(ctx, roots[0])
+		catalog, err := s.permissionModes(ctx, roots[0])
 		if err != nil {
 			return nil, err
 		}
-		return object{"modes": modes, "idle": true, "defaultMode": s.previewMode(ctx, q.ProjectID, roots)}, nil
+		mode, _, err := s.computerDefault(ctx, catalog, roots[0], q.Settings)
+		if err != nil {
+			mode = "" // Keep explicit choices available if Desktop cannot resolve the preference.
+		} else if mode == "" {
+			mode = s.previewMode(ctx, q.ProjectID, roots)
+		}
+		return object{"modes": catalog.modes, "idle": true, "defaultMode": mode}, nil
 	}
 	b, ok := s.rpc.(*broker)
 	if !ok {
@@ -248,7 +275,7 @@ func (s *service) permissions(ctx context.Context, q request) (object, error) {
 	}
 	v := value.(currentAccess)
 	if q.Action == "modes" || q.Action == "loadModes" || q.Action == "setMode" {
-		modes, err := s.permissionModes(ctx, t.Cwd)
+		catalog, err := s.permissionModes(ctx, t.Cwd)
 		if err != nil {
 			return nil, err
 		}
@@ -258,7 +285,7 @@ func (s *service) permissions(ctx context.Context, q request) (object, error) {
 			if t.Status.Type != "idle" {
 				return nil, errors.New("Wait until this chat is idle.")
 			}
-			params, err := modeParams(modes, q.Profile)
+			params, err := modeParams(catalog.modes, q.Profile)
 			if err != nil {
 				return nil, err
 			}
@@ -271,7 +298,7 @@ func (s *service) permissions(ctx context.Context, q request) (object, error) {
 			}
 			return object{"ok": true}, nil
 		}
-		return object{"modes": modes, "current": current, "revision": string(revision), "idle": t.Status.Type == "idle"}, nil
+		return object{"modes": catalog.modes, "current": current, "revision": string(revision), "idle": t.Status.Type == "idle"}, nil
 	}
 	// Older paired phones only request sandbox changes. Preserve the approval policy.
 	profiles, err := s.profiles(ctx, t.Cwd)
@@ -318,4 +345,57 @@ type approvalState struct {
 	requests map[string]approvalEntry
 	files    map[fileKey]string
 	answered []string
+}
+
+// An empty mode with no error means Desktop delegates to app-server config.
+// A failed read must not silently switch to a different permission level.
+func (s *service) computerDefault(ctx context.Context, catalog *permissionCatalog, cwd string, settings *turnSettings) (string, object, error) {
+	if s.questionPipe == "" {
+		return "", nil, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	task := composerTask{PermissionPreference: true, RequiredModels: catalog.requiredModels}
+	if len(catalog.requiredModels) > 0 {
+		if settings != nil {
+			task.Model = settings.Model
+		} else {
+			defaults, err := s.newChatDefaults(ctx, cwd)
+			if err != nil {
+				return "", nil, err
+			}
+			task.Model = defaults.Model
+		}
+		if task.Model == "" {
+			return "", nil, errors.New("Select a model to resolve the required approval policy.")
+		}
+	}
+	choice := s.composerRequest(ctx, "", task)
+	var mode string
+	switch choice {
+	case "server-default":
+		return "", nil, nil
+	case "agent:full-access":
+		mode = "full"
+	case "agent:read-only":
+		mode = "read"
+	case "agent:auto":
+		mode = "default"
+	case "agent:guardian-approvals":
+		mode = "auto"
+	case "agent:granular":
+		if catalog.desktopAsk {
+			return "default", object{"permissions": ":workspace", "approvalsReviewer": "user",
+				"approvalPolicy": object{"granular": object{"sandbox_approval": false, "rules": false, "skill_approval": false, "request_permissions": true, "mcp_elicitations": true}}}, nil
+		}
+	default:
+		if strings.HasPrefix(choice, "profile:") {
+			mode = choice
+		}
+	}
+	if mode == "" {
+		return "", nil, errors.New("Cannot resolve Desktop permissions. Choose a permission mode or reopen ChatGPT through CoDirex.")
+	}
+	fields, err := modeParams(catalog.modes, mode)
+	return mode, fields, err
 }

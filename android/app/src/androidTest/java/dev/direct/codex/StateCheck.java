@@ -70,6 +70,14 @@ public final class StateCheck extends Instrumentation {
             }
             Context app=getTargetContext();
             Vault vault=new Vault(app);
+            if("pair-id".equals(fixture)) {
+                String tag=vault.fresh("10.0.2.2:8731").phoneTag.apply(new byte[]{1});
+                if(tag==null || tag.length()!=43 || tag.equals(vault.phoneTag(new byte[]{2})))
+                    throw new AssertionError("Missing or unscoped phone tag");
+                result.putString("checks",tag);
+                finish(Activity.RESULT_OK,result);
+                return;
+            }
             if (vault.load()!=null || !Alerts.prefs(app).getAll().isEmpty())
                 throw new AssertionError("Use a clean test profile");
             Pc a=new Pc("10.0.2.2:8731","a",new byte[]{1,2,3});

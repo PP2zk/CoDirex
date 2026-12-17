@@ -54,6 +54,22 @@ func checkSessionActions(t *testing.T, ctx context.Context, s *service, project 
 	waitFor("turn/completed")
 	checkMode(inheritedChat["id"].(string), expected)
 	t.Log("Matched preview with actual standalone and project permissions", noProject, expected)
+	// The desktop host preference must win even when the native default is read-only.
+	for _, projectID := range []string{"", project} {
+		s.questionPipe = preferencePipe(t, "agent:full-access", "agent:full-access")
+		mode := inherited(projectID)
+		params, err := s.startParams(ctx, request{ProjectID: projectID})
+		if err != nil || mode != "full" {
+			t.Fatal(mode, err)
+		}
+		params["ephemeral"] = true
+		var result struct{ accessMetadata }
+		if err = s.call(ctx, "thread/start", params, &result); err != nil || result.access().modeID() != mode {
+			t.Fatal("desktop preference mismatch", result.access(), err)
+		}
+		t.Log("Desktop preference preview and ephemeral start", mode)
+	}
+	s.questionPipe = ""
 	if standaloneThread, err := s.read(ctx, standalone["id"].(string)); err != nil || standaloneThread.ProjectID != "" {
 		t.Fatal("standalone", standaloneThread.ProjectID, err)
 	}

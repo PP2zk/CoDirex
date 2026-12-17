@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestApprovalDecision(t *testing.T) {
@@ -258,7 +259,7 @@ func TestPermissionModes(t *testing.T) {
 		{"default", ":workspace", "on-request", "user"},
 		{"auto", ":workspace", "on-request", "guardian_subagent"},
 	} {
-		params, err := s.newChatPermissions(ctx, "project", tc.id)
+		params, err := s.newChatPermissions(ctx, "project", request{Profile: tc.id})
 		if err != nil || params["permissions"] != tc.profile || params["approvalPolicy"] != tc.policy || params["approvalsReviewer"] != tc.reviewer {
 			t.Fatal(params, err)
 		}
@@ -282,11 +283,73 @@ func TestPermissionModes(t *testing.T) {
 	w.requirements = object{"allowedApprovalsReviewers": []string{"user"}, "allowedApprovalPolicies": []string{"on-request"}}
 	w.profiles[1].Allowed = false
 	for _, mode := range []string{"auto", "full", "read", "unknown"} {
-		if _, err = s.newChatPermissions(ctx, "project", mode); err == nil {
+		if _, err = s.newChatPermissions(ctx, "project", request{Profile: mode}); err == nil {
 			t.Fatal("accepted", mode)
 		}
 	}
-	if p, err := s.newChatPermissions(ctx, "project", "profile:custom"); err != nil || len(p) != 1 || p["permissions"] != "custom" {
+	if p, err := s.newChatPermissions(ctx, "project", request{Profile: "profile:custom"}); err != nil || len(p) != 1 || p["permissions"] != "custom" {
 		t.Fatal(p, err)
+	}
+}
+
+// Simulate the local renderer only. The normal pipe, policy and start paths
+// still run, including the independent read at submission time.
+func preferencePipe(t *testing.T, choices ...string) string {
+	t.Helper()
+	ln := newQuestionPipe(t)
+	go func() {
+		for _, choice := range choices {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			c.SetDeadline(time.Now().Add(5 * time.Second))
+			var input editInput
+			if json.NewDecoder(c).Decode(&input) == nil && input.ID == "" && input.Composer != nil && input.Composer.PermissionPreference {
+				json.NewEncoder(c).Encode(choice)
+			}
+			c.Close()
+		}
+	}()
+	return ln.Addr().String()
+}
+
+func TestComputerDefault(t *testing.T) {
+	ctx := context.Background()
+	w := &profileWire{profiles: []profileOption{{ID: ":workspace", Allowed: true}, {ID: ":read-only", Allowed: true}, {ID: ":danger-full-access", Allowed: true}, {ID: "work", Allowed: true}}}
+	w.b = newBroker(w)
+	s := &service{rpc: w.b, workspaceBase: t.TempDir(), questionPipe: preferencePipe(t, "agent:full-access", "agent:read-only", "agent:full-access", "agent:guardian-approvals", "agent:granular", "profile:work", "server-default", "agent:unknown", "agent:full-access")}
+	menu, err := s.permissions(ctx, request{Action: "new"})
+	if err != nil || menu["defaultMode"] != "full" {
+		t.Fatal(menu, err)
+	}
+	cases := []struct{ profile, want string }{
+		{"full", "full"}, // manual choice must not consume the changed preference
+		{"", "read"}, {"", "full"}, {"", "auto"}, {"", "default"}, {"", "profile:work"}, {"", ""},
+	}
+	for i, tc := range cases {
+		p, err := s.startParams(ctx, request{Profile: tc.profile})
+		if err != nil {
+			t.Fatal(i, err)
+		}
+		if tc.want == "" {
+			if p["permissions"] != nil || p["approvalPolicy"] != nil {
+				t.Fatal(p)
+			}
+			continue
+		}
+		policy, _ := json.Marshal(p["approvalPolicy"])
+		info := accessMetadata{ApprovalPolicy: policy, ActivePermissionProfile: &struct{ ID string }{p["permissions"].(string)}}
+		info.ApprovalsReviewer, _ = p["approvalsReviewer"].(string)
+		if info.access().modeID() != tc.want || i == 4 && info.access().policy != "desktop-ask" {
+			t.Fatal(i, p)
+		}
+	}
+	if _, err = s.startParams(ctx, request{}); err == nil {
+		t.Fatal("accepted unknown selection")
+	}
+	w.profiles[2].Allowed = false
+	if _, err = s.startParams(ctx, request{}); err == nil {
+		t.Fatal("accepted restricted full access")
 	}
 }

@@ -204,12 +204,38 @@ public final class MainActivity extends Ui {
             show(new Chat(new JSONObject().put("id",id).put("title","Loading…")));
         } catch(Exception ignored) {toast("Could not open this conversation.");}
     }
-    void connectionChannel() {
-        Alerts.channels(this);
+    private boolean openBatteryPage(Intent intent) {
+        try {
+            startActivity(intent);
+            return true;
+        } catch (android.content.ActivityNotFoundException | SecurityException unavailable) {
+            return false;
+        }
+    }
+
+    private boolean xiaomiBatterySettings() {
+        return "Xiaomi".equalsIgnoreCase(Build.MANUFACTURER) || "Xiaomi".equalsIgnoreCase(Build.BRAND)
+            || "Redmi".equalsIgnoreCase(Build.BRAND) || "POCO".equalsIgnoreCase(Build.BRAND);
+    }
+
+    void batterySettings(boolean xiaomi) {
+        Uri app=Uri.fromParts("package",getPackageName(),null);
+        // HyperOS handles this action in Battery details. Android's usage page controls a separate switch.
+        Intent detail=xiaomi
+            ?new Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,app)
+                .setPackage("com.miui.securitycenter")
+            :new Intent("android.settings.VIEW_ADVANCED_POWER_USAGE_DETAIL",app);
+        if (openBatteryPage(detail)) return;
+        if (!openBatteryPage(new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,app)))
+            toast(xiaomi?"Open Settings › Apps › CoDirex › Power.":"Open Settings › Apps › CoDirex › Battery.");
+    }
+
+    void notificationChannel(boolean completion) {
+        String done=Alerts.channels(this);
         try {
             startActivity(new Intent(android.provider.Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
                 .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE,getPackageName())
-                .putExtra(android.provider.Settings.EXTRA_CHANNEL_ID,Alerts.WATCH));
+                .putExtra(android.provider.Settings.EXTRA_CHANNEL_ID,completion?done:Alerts.WATCH));
         } catch (android.content.ActivityNotFoundException ex) {
             startActivity(new Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
                 .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE,getPackageName()));
@@ -523,11 +549,25 @@ public final class MainActivity extends Ui {
                 gap(page,8);
                 fill(page,pauseButton);
                 refreshAlerts();
-                gap(page,8);
-                fill(page,button("PC connection settings  ›",FAINT,GREEN,MainActivity.this::connectionChannel));
-                gap(page,8);
-                fill(page,label("To hide the ongoing notification, turn off PC connection.",14,MUTED,false));
             }
+            gap(page,8);
+            fill(page,button("Completed chats settings  ›",FAINT,GREEN,()->notificationChannel(true)));
+            if (pc!=null) {
+                gap(page,8);
+                fill(page,button("PC connection settings  ›",FAINT,GREEN,()->notificationChannel(false)));
+            }
+            gap(page,8);
+            boolean xiaomi=xiaomiBatterySettings();
+            fill(page,button("Battery settings  ›",FAINT,GREEN,()->batterySettings(xiaomi)));
+            gap(page,12);
+            if (pc!=null) {
+                fill(page,label("To hide the ongoing notification, turn off PC connection.",14,MUTED,false));
+                gap(page,6);
+            }
+            String batteryHint=xiaomi
+                ?"For background notifications, choose No restrictions under Battery saver."
+                :"Allow background usage for notifications. Choose Unrestricted if available.";
+            fill(page,label(batteryHint,14,MUTED,false));
             fill(page,cacheSection);
             cacheSection.setVisibility(View.GONE);
             if(pc!=null)section(cacheSection,"Cache");
@@ -689,7 +729,7 @@ public final class MainActivity extends Ui {
                         return;
                     }
                     collapseActions();
-                    pairing=Pc.fresh(addr);
+                    pairing=vault.fresh(addr);
                     computers.setVisibility(View.GONE);
                     deadline=SystemClock.elapsedRealtime()+120000;
                     address.setEnabled(false);
@@ -1553,7 +1593,7 @@ public final class MainActivity extends Ui {
                         if (edit!=null) edit.saving(false);
                         AlertDialog.Builder warning=new AlertDialog.Builder(MainActivity.this)
                             .setTitle("Check the queue").setMessage(error(e)).setPositiveButton("OK",null);
-                        if (action.equals("edit")) warning.setNeutralButton("Copy edit",(d,w)->chat.copyMessage(text));
+                        if (action.equals("edit")) warning.setNeutralButton("Copy edit",(d,w)->copyMessage(text));
                         warning.show();
                         if (!chat.sending) chat.refresh();
                     });
@@ -2358,7 +2398,8 @@ public final class MainActivity extends Ui {
                                 :label(title,14,MUTED,false);
                             caption.setMaxLines(1);
                             caption.setEllipsize(TextUtils.TruncateAt.END);
-                            padding(caption,2,6);
+                            int above=i>0 && "tool".equals(getItem(i-1).optString("role"))?10:0;
+                            caption.setPadding(dp(2),dp(above),dp(2),dp(16));
                             fill(wrap,caption);
                         }
                         if (batch==null) toolRow(wrap,msg);
@@ -2434,7 +2475,7 @@ public final class MainActivity extends Ui {
             list.setOnScrollListener(new AbsListView.OnScrollListener() {
                 public void onScrollStateChanged(AbsListView view,int state) {
                     scrolling=state!=SCROLL_STATE_IDLE;
-                    if (scrolling) { following=false; releaseMessage(); }
+                    if (scrolling) following=false;
                     else { following=atBottom(); list.invalidate(); }
                 }
                 public void onScroll(AbsListView view,int first,int count,int total) {
@@ -2658,14 +2699,6 @@ public final class MainActivity extends Ui {
                 add(bar,icon("edit","Edit message",MUTED,()->messageAction(msg,true)),width,dp(42),0);
                 gap(bar,3);
             }
-        }
-
-        void copyMessage(String text) {
-            try {
-                getSystemService(android.content.ClipboardManager.class)
-                    .setPrimaryClip(android.content.ClipData.newPlainText("Message",text));
-                if (Build.VERSION.SDK_INT<33) toast("Message copied");
-            } catch(RuntimeException ex) { toast("Could not copy this message. Try selecting a smaller section."); }
         }
 
         boolean canEdit() {

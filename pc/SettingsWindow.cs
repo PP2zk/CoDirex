@@ -159,7 +159,7 @@ internal sealed class SettingsWindow {
             if (rows.Length > 0) devices.SelectedIndex = 0;
             unpair.IsEnabled = rows.Length > 0;
             hint.Text = rows.Length == 0 ? "No paired devices. Connect from CoDirex on your phone."
-                : "Pairing IP, local time and device ID suffix. Unpair takes effect immediately.";
+                : "Phone model when available, ID suffix, pairing IP and local time. Unpair takes effect immediately.";
         } catch (Exception e) {
             if (!window.IsVisible) return;
             devices.ItemsSource = null;

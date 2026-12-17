@@ -52,7 +52,7 @@ $trusted = @(Get-TrustedIPv4 $ips (Get-NetAdapter -IncludeHidden))
 $addresses = @(Get-LaunchAddresses $trusted $selection $preferences.Excluded)
 if ($Address) {
     if ($Address -ne '127.0.0.1' -and $Address -notin @($trusted | Select-Object -ExpandProperty Address)) {
-        throw 'Choose an active private IPv4 address.'
+        throw 'Choose an active private or Tailscale IPv4 address.'
     }
     $addresses = @($Address)
 }
@@ -69,10 +69,13 @@ foreach ($path in @($desktop, $core, $bridge, $aliasPath)) {
 }
 $bridge = (Resolve-Path -LiteralPath $bridge).Path
 $pending = Join-Path (Split-Path -Parent $bridge) 'pending\CoDirex.exe'
+$applyPending = $false
 if (Test-Path -LiteralPath $pending -PathType Leaf) {
     $nextVersion = (Get-Item -LiteralPath $pending).VersionInfo.ProductVersion
     $installed = (Get-Item -LiteralPath $bridge).VersionInfo.ProductVersion
-    if ([version]$nextVersion -gt [version]$installed) {
+    if ([version]$nextVersion -gt [version]$installed -or
+        ([version]$nextVersion -eq [version]$installed -and (Get-FileHash -LiteralPath $pending).Hash -ne (Get-FileHash -LiteralPath $bridge).Hash)) {
+        $applyPending = $true
         if ((Get-FileHash -LiteralPath $pending).Hash -ne (Get-Content -LiteralPath "$pending.sha256" -Raw).Trim()) {
             throw 'Pending companion checksum mismatch. Rebuild the update before launching.'
         }
@@ -93,7 +96,7 @@ if (!$Check -and !$ResetPairing) {
         }
         if ($i -eq 40) { throw 'The previous CoDirex service is still exiting. Wait and retry.' }
     }
-    if ($nextVersion -and [version]$nextVersion -gt [version]$installed) {
+    if ($applyPending) {
         if (Get-Process -Name CoDirex -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $bridge }) {
             throw 'The previous companion is still running. Wait for Desktop to quit and retry.'
         }

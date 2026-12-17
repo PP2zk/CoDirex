@@ -25,6 +25,25 @@ $addresses = @(
     New-TestAddress '8.8.8.8'
 )
 $trusted = @(Get-TrustedIPv4 $addresses $adapters)
+$tail = [guid]::NewGuid().ToString()
+$tunnel = [pscustomobject]@{ifIndex=4; Status='Up'; InterfaceGuid=$tail; InterfaceDescription='Tailscale Tunnel'}
+$carrier = New-TestAddress '100.80.1.2'
+$carrier.InterfaceAlias = 'Tailscale'
+$shared = @(
+    $carrier
+    New-TestAddress '100.63.255.255' 4
+    New-TestAddress '100.64.0.1' 4
+    New-TestAddress '100.127.255.254' 4
+    New-TestAddress '100.128.0.0' 4
+    New-TestAddress '8.8.8.8' 4
+)
+$both = @(Get-TrustedIPv4 ($addresses + $shared) ($adapters + $tunnel))
+if ((Get-LaunchAddresses $both $tail @()) -join ',' -ne '100.64.0.1,100.127.255.254') { throw 'Tailscale selection' }
+if ((Get-LaunchAddresses $both 'all' @($tail)) -join ',' -ne '192.168.1.3,10.1.2.3,172.31.255.2') { throw 'CGNAT or exclusion' }
+$tunnel.InterfaceDescription = 'Tailscale Tunnel #2'
+if (@(Get-TrustedIPv4 $shared ($adapters + $tunnel)).Count -ne 2) { throw 'Numbered tunnel' }
+$tunnel.Status = 'Disconnected'
+if (@(Get-TrustedIPv4 $shared ($adapters + $tunnel)).Count) { throw 'Inactive tunnel' }
 $path = Join-Path ([IO.Path]::GetTempPath()) ("codirex-test-" + [guid]::NewGuid() + '.json')
 if ((Get-AdapterPreference $path).Default -ne 'all') { throw 'Unexpected default' }
 if ((Get-LaunchAddresses $trusted 'all' @()) -join ',' -ne '192.168.1.3,10.1.2.3,172.31.255.2') { throw 'Scope mismatch' }

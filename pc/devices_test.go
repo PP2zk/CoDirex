@@ -49,6 +49,8 @@ func TestMultiPhone(t *testing.T) {
 			t.Fatalf("auth status %d want %d", got, want)
 		}
 	}
+	phone := ""
+	model := ""
 	pair := func(key string, want int) {
 		t.Helper()
 		body := pairRequest{Token: key}
@@ -65,6 +67,8 @@ func TestMultiPhone(t *testing.T) {
 		}
 		data, _ := json.Marshal(body)
 		req := httptest.NewRequest("POST", "/pair", bytes.NewReader(data))
+		req.Header.Set("X-CoDirex-Phone", phone)
+		req.Header.Set("X-CoDirex-Model", model)
 		got, _ := server.route(req)
 		if got != want {
 			t.Fatalf("pair status %d want %d", got, want)
@@ -98,11 +102,45 @@ func TestMultiPhone(t *testing.T) {
 	if err != nil || len(rows) != 2 || rows[0].Label != "Existing phone" || !strings.Contains(rows[1].Label, "192.0.2.1") {
 		t.Fatal(rows, err)
 	}
+	// An upgrade registers the legacy grant only on an authenticated request.
+	tag := token(8)
+	if p.accessWithPhone("invalid", phoneHint(tag), "bad", "") != 401 || phoneHint("bad") != "" {
+		t.Fatal("invalid enrollment")
+	}
+	req := httptest.NewRequest("POST", "/threads", strings.NewReader("{"))
+	req.Header.Set("Authorization", "Bearer "+second)
+	req.Header.Set("X-CoDirex-Phone", tag)
+	model = base64.RawURLEncoding.EncodeToString([]byte("测试 14 Pro"))
+	req.Header.Set("X-CoDirex-Model", model)
+	server.route(req)
+	if p.accessWithPhone(first, phoneHint(tag), "", "") != 200 || p.accessWithPhone(second, phoneHint(token(7)), "changed", "") != 200 ||
+		p.Devices[0].Model != "" || p.Devices[1].Model != "测试 14 Pro" || p.Devices[0].PhoneTag != "" || p.Devices[1].PhoneTag != phoneHint(tag) {
+		t.Fatal("changed grant or missing tag")
+	}
+	// Reconnect on an already tagged phone. Reject unrelated codes and later fallback labels.
+	postModel := func(label, code string) {
+		r := httptest.NewRequest("POST", "/threads", strings.NewReader("{"))
+		r.Header.Set("Authorization", "Bearer "+second)
+		r.Header.Set("X-CoDirex-Model", base64.RawURLEncoding.EncodeToString([]byte(label)))
+		r.Header.Set("X-CoDirex-Model-Code", base64.RawURLEncoding.EncodeToString([]byte(code)))
+		server.route(r)
+	}
+	postModel("other", "unrelated")
+	if p.Devices[1].Model != "测试 14 Pro" {
+		t.Fatal("unrelated code overwrote model")
+	}
+	postModel("Example Phone", "测试 14 Pro")
+	postModel("测试 14 Pro", "")
+	if p.Devices[1].Model != "Example Phone" || p.Devices[1].id() != rows[1].ID {
+		t.Fatal("model upgrade or downgrade")
+	}
+	model = base64.RawURLEncoding.EncodeToString([]byte("Example Phone"))
+	phone = token(9)
 	pair(third, 202)
 	// Remove during approval, through the same Settings entry point when staged.
 	if exe := os.Getenv("DIRECT_TEST_EXE"); exe != "" {
 		t.Setenv("TEST_BRIDGE_FOLDER", filepath.Dir(exe))
-		cmd := exec.Command("powershell.exe", "-NoProfile", "-Command", `$ErrorActionPreference='Stop'; . ./Network.ps1; $AppFolder=$env:TEST_BRIDGE_FOLDER; $rows=@(Get-CoDirexDevices); if($rows.Count -ne 2 -or $rows[0].Label -ne 'Existing phone'){throw 'list'}; $after=@(Get-CoDirexDevices $rows[0].ID); if($after.Count -ne 1 -or $after[0].ID -ne $rows[1].ID){throw 'unpair'}`)
+		cmd := exec.Command("powershell.exe", "-NoProfile", "-Command", `$ErrorActionPreference='Stop'; . ./Network.ps1; $AppFolder=$env:TEST_BRIDGE_FOLDER; $rows=@(Get-CoDirexDevices); if($rows.Count -ne 2 -or $rows[0].Label -ne 'Existing phone' -or !$rows[1].Label.StartsWith('Example Phone · ')){throw 'list'}; $after=@(Get-CoDirexDevices $rows[0].ID); if($after.Count -ne 1 -or $after[0].ID -ne $rows[1].ID){throw 'unpair'}`)
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatal(err, string(out))
 		}
@@ -122,6 +160,40 @@ func TestMultiPhone(t *testing.T) {
 	if _, err := manageDevices(path, rows[0].ID); err == nil {
 		t.Fatal("stale removal accepted")
 	}
+	rows, err = manageDevices(path, "")
+	if err != nil || len(rows) != 2 || rows[0].Label == rows[1].Label {
+		t.Fatal("two grants", err)
+	}
+	for _, row := range rows {
+		if !strings.HasPrefix(row.Label, "Example Phone · "+row.ID[28:]+"\n192.0.2.1 · ") {
+			t.Fatal(row.Label)
+		}
+	}
+	if phoneModel("!") != "" || phoneModel(base64.RawURLEncoding.EncodeToString([]byte("A\u202eB"))) != "" {
+		t.Fatal("invalid display label")
+	}
+	model = ""
+	// A reinstall has no old key. Require approval before rotating exactly one token.
+	phone = tag
+	fourth := token(4)
+	pair(fourth, 202)
+	auth(second, 404)
+	auth(fourth, 401)
+	decide(true)
+	auth(second, 401)
+	auth(fourth, 404)
+	auth(third, 404)
+	again, err = loadIdentity(path)
+	if err != nil || len(again.Devices) != 2 || again.Devices[0].Model != "Example Phone" || again.Devices[0].PhoneTag != phoneHint(tag) {
+		t.Fatal("rotation", err)
+	}
+	pair(token(5), 202)
+	decide(false)
+	auth(fourth, 404)
+	auth(token(5), 401)
+	p.Lock()
+	p.next = time.Time{}
+	p.Unlock()
 	for _, d := range again.Devices {
 		if _, err := manageDevices(path, d.id()); err != nil {
 			t.Fatal(err)

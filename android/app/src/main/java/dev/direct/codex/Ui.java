@@ -254,5 +254,13 @@ abstract class Ui extends Activity {
             .hideSoftInputFromWindow(root.getWindowToken(),0);
     }
 
+    void copyMessage(String text) {
+        try {
+            getSystemService(android.content.ClipboardManager.class)
+                .setPrimaryClip(android.content.ClipData.newPlainText("Message",text));
+            if (android.os.Build.VERSION.SDK_INT<33) toast("Message copied");
+        } catch(RuntimeException ex) { toast("Could not copy this message. Try selecting a smaller section."); }
+    }
+
     void toast(String text) { Toast.makeText(this,text,Toast.LENGTH_SHORT).show(); }
 }

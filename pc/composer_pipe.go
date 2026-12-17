@@ -14,8 +14,10 @@ import (
 var composerJS string
 
 type composerTask struct {
-	Refresh             bool
-	Text, Provider, Cwd string
+	Model                         string
+	RequiredModels                []string
+	Refresh, PermissionPreference bool
+	Text, Provider, Cwd           string
 }
 
 func (s *service) refreshDefaults(id string) {
@@ -43,7 +45,7 @@ func (s *service) composerRequest(ctx context.Context, id string, task composerT
 func (d *desktopPipe) runComposerTask(c net.Conn, id string, task composerTask) {
 	defer c.Close()
 	wait := 45 * time.Second
-	if task.Refresh {
+	if task.Refresh || task.PermissionPreference {
 		wait = 5 * time.Second
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), wait)
@@ -56,7 +58,7 @@ func (d *desktopPipe) runComposerTask(c net.Conn, id string, task composerTask) 
 	data, _ := json.Marshal([]any{id, task})
 	for _, target := range targets {
 		value := d.windowValue(ctx, target, composerJS, data, true)
-		if value == "\x00unavailable" {
+		if value == "\x00unavailable" || task.PermissionPreference && value == "" {
 			continue
 		}
 		if !task.Refresh {

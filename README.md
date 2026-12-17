@@ -32,21 +32,25 @@ CoDirex is an independent project unaffiliated with OpenAI. You need your own de
 
 Use Android 8+ and Windows x64 with the OpenAI.Codex desktop package. The integration targets desktop build **26.1212.2500.0** and its bundled CLI **0.178.0-alpha.5**. Other versions can break features that depend on private desktop modules.
 
-**Pair only a phone you trust with your computer.** A paired phone can read conversations, access files linked in chats, send tasks and answer approvals under your existing account and permissions. The default adapter selection includes active private IPv4 addresses even on shared Wi-Fi. Choose a trusted adapter before launching. Do not forward port 8731 to the internet.
+For new chats, **Computer default** follows the desktop account's saved local permission choice, subject to project and policy restrictions. If the PC has **Full access** selected, a new phone-created chat can run commands without asking for approval. Choose **Read only** on the phone to restrict that chat.
+
+**Pair only a phone you trust with your computer.** A paired phone can read conversations, access files linked in chats, send tasks and answer approvals under your existing account and permissions. The default adapter selection includes active private IPv4 addresses, even on shared Wi-Fi, and Tailscale IPv4 addresses on Windows Tailscale Tunnel adapters. Choose a trusted adapter before launching. Do not forward port 8731 to the internet.
 
 ## First connection
 
 1. Download the Windows ZIP, Android APK and SHA256SUMS.txt from the same release. Compare the hashes with `Get-FileHash` in PowerShell. The Windows programs are unsigned.
 2. Extract the ZIP to a permanent folder. From that folder run `.\CoDirexLauncher.exe -Install` in PowerShell to add two Start menu shortcuts. Keep the executables, icons and notices together.
 3. Open **CoDirex Settings** and check the network selection. Save any work and quit ChatGPT completely. Start **ChatGPT with CoDirex** and note the reachable IPv4 address and port.
+   For Tailscale, connect both devices to your tailnet before launching CoDirex and use the PC’s Tailscale IPv4 address.
 4. Install the APK. Enter the PC address and port (default **8731**) on your phone and tap **Connect**. On the PC, enter the six-digit PIN shown on your phone within two minutes. Cancel unsolicited pairing requests.
-5. Try a disposable chat first. Open **Settings** on Android to enable completion notifications. Check lock-screen privacy if conversation titles are sensitive.
+5. Try a disposable chat first. Open **Settings** on Android to enable completion notifications. If alerts arrive late, use **Battery settings** to review background usage. On HyperOS, choose **No restrictions** under Battery saver. Check lock-screen privacy if conversation titles are sensitive.
 
 ## Operation and recovery
 
 - Keep the PC awake and the companion running. For connection failures, check the selected address, phone route and Windows firewall. After an uncertain send, check the chat before retrying.
 - In a new chat, applying a model or effort saves the desktop defaults. In an existing local chat, changing only effort stays in that chat. Switching models within a provider updates the chat and defaults.
 - The launcher uses privileged local debugging pipes to integrate with the running desktop UI. It can change history loading, effort labels, activity titles and reply suggestions. Start ChatGPT normally after quitting the integrated instance to run without these changes.
+- The PC displays the phone model and a short pairing ID. Android sends a model label and a per-PC identifier derived from the app package, Android ID and PC certificate. Open the chat list once after updating both devices to register an existing pairing. Reinstalling the same signed app in the same Android profile normally preserves this identifier. A fresh PIN approval replaces the matching login. Unmatched older entries stay separate.
 - Local state under `%LOCALAPPDATA%\CoDirex` can include uploaded files, previews and encrypted suggestion data. Unpairing does not erase previously transferred files. To revoke a phone, select it in **CoDirex Settings → Paired devices → Unpair**.
 - For updates, quit the integrated desktop app and replace files in place. Install the new APK over the same signed package. Other application IDs require separate pairing.
 

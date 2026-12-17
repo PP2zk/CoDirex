@@ -2,12 +2,16 @@ package main
 
 import (
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"golang.org/x/sys/windows"
 )
@@ -16,6 +20,24 @@ type device struct {
 	Digest   []byte
 	Address  string
 	PairedAt int64
+	Model    string `json:",omitempty"`
+	PhoneTag string `json:",omitempty"`
+}
+
+// Display only. Reject invalid input and prevent injected lines or bidi controls.
+func phoneModel(raw string) string {
+	if raw == "" || len(raw) > 512 {
+		return ""
+	}
+	b, err := base64.RawURLEncoding.Strict().DecodeString(raw)
+	if err != nil || !utf8.Valid(b) {
+		return ""
+	}
+	s := strings.Join(strings.Fields(string(b)), " ")
+	if utf8.RuneCountInString(s) > 80 || strings.IndexFunc(s, func(r rune) bool { return !unicode.IsPrint(r) }) >= 0 {
+		return ""
+	}
+	return s
 }
 
 func (d device) id() string {
@@ -60,6 +82,17 @@ func updateDevices(path string, change func(*identity) error) (identity, error) 
 	return i, saveIdentity(path, i)
 }
 
+func notifyUnpair(remove string) {
+	if remove != "" {
+		// Settings runs in another process. Wake every socket for this login
+		// only after the encrypted record has been committed.
+		if h, e := windows.OpenEvent(windows.EVENT_MODIFY_STATE, false, unpairEvent(remove)); e == nil {
+			windows.SetEvent(h)
+			windows.CloseHandle(h)
+		}
+	}
+}
+
 type deviceRow struct{ ID, Label string }
 
 // Local Settings only. Never expose digests or management over the phone API.
@@ -85,19 +118,18 @@ func manageDevices(path, remove string) ([]deviceRow, error) {
 	if err != nil {
 		return nil, err
 	}
-	if remove != "" {
-		// Settings runs in another process. Wake every socket for this login
-		// only after the encrypted record has been committed.
-		if h, e := windows.OpenEvent(windows.EVENT_MODIFY_STATE, false, unpairEvent(remove)); e == nil {
-			windows.SetEvent(h)
-			windows.CloseHandle(h)
-		}
-	}
+	notifyUnpair(remove)
 	rows := []deviceRow{}
 	for _, d := range i.Devices {
 		label := "Existing phone"
 		if d.PairedAt != 0 {
 			label = fmt.Sprintf("%s  |  %s  |  %s", d.Address, time.Unix(d.PairedAt, 0).Format("2006-01-02 15:04"), d.id()[28:])
+		}
+		if d.Model != "" {
+			label = fmt.Sprintf("%s · %s", d.Model, d.id()[28:])
+			if d.PairedAt != 0 {
+				label += fmt.Sprintf("\n%s · %s", d.Address, time.Unix(d.PairedAt, 0).Format("2006-01-02 15:04"))
+			}
 		}
 		rows = append(rows, deviceRow{d.id(), label})
 	}

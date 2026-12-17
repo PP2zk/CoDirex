@@ -46,9 +46,15 @@ function Get-TrustedIPv4 {
         if ($ip.AddressState -ne 'Preferred') { continue }
         $parsed = $null
         if (![ipaddress]::TryParse($ip.IPAddress, [ref]$parsed) -or $parsed.AddressFamily -ne 'InterNetwork') { continue }
-        if ($parsed.ToString() -ne $ip.IPAddress -or $ip.IPAddress -notmatch '^(10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.)') { continue }
+        if ($parsed.ToString() -ne $ip.IPAddress) { continue }
         $nic = @($Adapters | Where-Object { $_.ifIndex -eq $ip.InterfaceIndex -and $_.Status -eq 'Up' })
         if ($nic.Count -ne 1 -or !$nic[0].InterfaceGuid) { continue }
+        # Shared CGNAT space can also belong to an ISP. Ignore user-editable aliases.
+        if ($ip.IPAddress -notmatch '^(10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.)') {
+            $octets = $parsed.GetAddressBytes()
+            if ($octets[0] -ne 100 -or $octets[1] -lt 64 -or $octets[1] -gt 127 -or
+                $nic[0].InterfaceDescription -notmatch '^Tailscale Tunnel( #\d+)?$') { continue }
+        }
         [pscustomobject]@{
             Id = ([guid]$nic[0].InterfaceGuid).ToString()
             Adapter = $ip.InterfaceAlias
@@ -62,7 +68,7 @@ function Get-SettingsAdapters {
     $adapters = @()
     $addresses = foreach ($nic in [Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()) {
         if ($nic.OperationalStatus -ne 'Up') { continue }
-        $adapters += [pscustomobject]@{ifIndex=$nic.Id; InterfaceGuid=$nic.Id; Status='Up'}
+        $adapters += [pscustomobject]@{ifIndex=$nic.Id; InterfaceGuid=$nic.Id; InterfaceDescription=$nic.Description; Status='Up'}
         foreach ($ip in $nic.GetIPProperties().UnicastAddresses) {
             if ($ip.Address.AddressFamily -ne 'InterNetwork') { continue }
             [pscustomobject]@{
@@ -110,6 +116,7 @@ function Get-CoDirexDevices([string]$RemoveId) {
     $info.CreateNoWindow = $true
     $info.UseShellExecute = $false
     $info.RedirectStandardOutput = $true
+    $info.StandardOutputEncoding = [Text.Encoding]::UTF8
     $process = [Diagnostics.Process]::Start($info)
     try {
         $output = $process.StandardOutput.ReadToEndAsync()

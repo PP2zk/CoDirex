@@ -117,13 +117,6 @@ func (s *service) startParams(ctx context.Context, q request) (object, error) {
 			p["modelProvider"] = t.ModelProvider
 		}
 	}
-	if q.Profile != "" {
-		fields, err := s.newChatPermissions(ctx, cwd, q.Profile)
-		if err != nil {
-			return nil, err
-		}
-		maps.Copy(p, fields)
-	}
 	if len(roots) == 0 {
 		// Do not use the companion's process directory as the workspace.
 		base, err := s.workspaceParent()
@@ -138,6 +131,16 @@ func (s *service) startParams(ctx context.Context, q request) (object, error) {
 			return nil, err
 		}
 		roots = []string{dir}
+	}
+	if q.Profile != "" || s.questionPipe != "" {
+		fields, err := s.newChatPermissions(ctx, roots[0], q)
+		if err != nil {
+			if cwd == "" {
+				_ = os.Remove(roots[0]) // Only the empty directory just created.
+			}
+			return nil, err
+		}
+		maps.Copy(p, fields)
 	}
 	maps.Copy(p, workspaceParams(q.ProjectID, roots))
 	return p, nil

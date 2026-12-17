@@ -210,7 +210,7 @@ final class ReplyReadCheck {
         test.waitForIdleSync();
         Thread.sleep(400);
     }
-    private static void followLatest(Instrumentation test,Object chat,ListView list) throws Exception {
+    private static void followLatest(Instrumentation test,Ui ui,Object chat,ListView list) throws Exception {
         Method merge=chat.getClass().getDeclaredMethod("merge",JSONObject.class,boolean.class,boolean.class);
         Method end=chat.getClass().getDeclaredMethod("atBottom");
         merge.setAccessible(true);
@@ -244,6 +244,13 @@ final class ReplyReadCheck {
                 int[] xy=new int[2];
                 list.getLocationOnScreen(xy);
                 int x=xy[0]+list.getWidth()/2,y=xy[1]+list.getHeight()/4;
+                long press=android.os.SystemClock.uptimeMillis();
+                int wordX=xy[0]+ui.dp(45),wordY=xy[1]+list.getHeight()/2;
+                test.sendPointerSync(android.view.MotionEvent.obtain(press,press,0,wordX,wordY,0));
+                Thread.sleep(android.view.ViewConfiguration.getLongPressTimeout()+300);
+                test.sendPointerSync(android.view.MotionEvent.obtain(press,android.os.SystemClock.uptimeMillis(),1,wordX,wordY,0));
+                settle(test);
+                check(ui.selectingMessage(),"long press should select a word");
                 long start=android.os.SystemClock.uptimeMillis();
                 for (int step=0;step<=12;step++) {
                     android.view.MotionEvent move=android.view.MotionEvent.obtain(start,android.os.SystemClock.uptimeMillis(),
@@ -254,6 +261,24 @@ final class ReplyReadCheck {
                 }
                 settle(test);
                 check(!(boolean)end.invoke(chat),"scrolled away from bottom");
+                check(ui.selectingMessage(),"scroll dismissed the selection");
+                Object selection=field(ui,"selection").get(ui);
+                android.view.ActionMode mode=(android.view.ActionMode)field(selection,"mode").get(selection);
+                test.runOnMainSync(()->mode.getMenu().performIdentifierAction(android.R.id.copy,0));
+                var clip=ui.getSystemService(android.content.ClipboardManager.class).getPrimaryClip();
+                check(clip!=null && "streaming".contentEquals(clip.getItemAt(0).getText()),"wrong word after scroll");
+                check(!ui.selectingMessage(),"copy should dismiss the selection");
+                long again=android.os.SystemClock.uptimeMillis();
+                test.sendPointerSync(android.view.MotionEvent.obtain(again,again,0,wordX,wordY,0));
+                Thread.sleep(android.view.ViewConfiguration.getLongPressTimeout()+300);
+                test.sendPointerSync(android.view.MotionEvent.obtain(again,android.os.SystemClock.uptimeMillis(),1,wordX,wordY,0));
+                settle(test);
+                check(ui.selectingMessage(),"second long press should select a word");
+                long tap=android.os.SystemClock.uptimeMillis();
+                test.sendPointerSync(android.view.MotionEvent.obtain(tap,tap,0,x,y,0));
+                test.sendPointerSync(android.view.MotionEvent.obtain(tap,tap+20,1,x,y,0));
+                settle(test);
+                check(!ui.selectingMessage(),"tap should dismiss the selection");
             }
             JSONObject row=new JSONObject().put("role","assistant").put("id","partial").put("sourceTurn","next")
                 .put("streaming",true).put("text",tall.repeat(i+1));
@@ -707,7 +732,7 @@ final class ReplyReadCheck {
             test.runOnMainSync(()->check(queuePanels()==1,"tap must click once"));
             test.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK);
             settle(test);
-            followLatest(test,chat,list);
+            followLatest(test,ui,chat,list);
         } finally {
             manager.cancel("chat",2);
             Alerts.prefs(ui).edit().remove(host+"/chat").apply();

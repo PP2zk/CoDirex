@@ -119,6 +119,26 @@ final class Pc {
         javax.crypto.SecretKey lookup(byte[] certificate);
     }
 
+    java.util.function.Function<byte[],String> phoneTag;
+    private volatile String cachedTag;
+    String modelHeader;
+    java.util.function.Supplier<String> marketName;
+
+    static String marketHeader(String model,String name) {
+        if(name==null || name.trim().equalsIgnoreCase(model) || name.trim().length()>80) return null;
+        return modelHeader(null,name);
+    }
+
+    static String modelHeader(String brand,String model) {
+        model=model==null?"":model.trim();
+        brand=brand==null?"":brand.trim();
+        if(model.isEmpty() || "unknown".equalsIgnoreCase(model)) return null;
+        if(!brand.isEmpty() && !"unknown".equalsIgnoreCase(brand) &&
+                !model.regionMatches(true,0,brand,0,brand.length())) {
+            model=Character.toUpperCase(brand.charAt(0))+brand.substring(1)+" "+model;
+        }
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(model.getBytes(StandardCharsets.UTF_8));
+    }
     private String replacementProof;
 
     boolean pair() throws Exception { return pair(null); }
@@ -202,6 +222,15 @@ final class Pc {
             conn.setRequestMethod("POST");
             conn.setDoOutput(true);
             conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+            if (der!=null && phoneTag!=null && (pairing || path.equals("/threads") || path.equals("/chat/slice"))) {
+                String market=marketName==null?null:marketName.get();
+                String label=market==null?modelHeader:market;
+                if(label!=null) conn.setRequestProperty("X-CoDirex-Model",label);
+                if(market!=null && modelHeader!=null && !market.equals(modelHeader))
+                    conn.setRequestProperty("X-CoDirex-Model-Code",modelHeader);
+                if(cachedTag==null) cachedTag=phoneTag.apply(certificate());
+                if(cachedTag!=null) conn.setRequestProperty("X-CoDirex-Phone",cachedTag);
+            }
             if (!pairing) conn.setRequestProperty("Authorization", "Bearer " + token);
             byte[] bytes = request.toString().getBytes(StandardCharsets.UTF_8);
             conn.setFixedLengthStreamingMode(bytes.length);

@@ -350,7 +350,15 @@ func (d *desktopPipe) handle(c net.Conn) {
 	dec := json.NewDecoder(io.LimitReader(c, 3<<20))
 	enc := json.NewEncoder(c)
 	var input editInput
-	if dec.Decode(&input) != nil || !uuid.MatchString(input.ID) {
+	if dec.Decode(&input) != nil {
+		return
+	}
+	if input.ID == "" && input.Composer != nil && input.Composer.PermissionPreference {
+		handedOff = true
+		go d.runComposerTask(c, "", composerTask{PermissionPreference: true, Model: input.Composer.Model, RequiredModels: input.Composer.RequiredModels})
+		return
+	}
+	if !uuid.MatchString(input.ID) {
 		return
 	}
 	if input.Composer != nil && dec.InputOffset() <= 420<<10 {

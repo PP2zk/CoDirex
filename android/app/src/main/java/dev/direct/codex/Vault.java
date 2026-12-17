@@ -42,7 +42,49 @@ final class Vault {
         engines().edit().putBoolean(Alerts.key(host),chatGPT).apply();
     }
 
+    Pc fresh(String address) throws Exception { return bind(Pc.fresh(address)); }
+
+    // A per-computer replacement hint. Never send the platform ID or use it as a credential.
+    String phoneTag(byte[] cert) {
+        try {
+            String id=android.provider.Settings.Secure.getString(app.getContentResolver(),
+                android.provider.Settings.Secure.ANDROID_ID);
+            if(id==null || !id.matches("(?i)[0-9a-f]{1,16}") || id.matches("0+") ||
+                id.equalsIgnoreCase("9774d56d682e549c")) return null;
+            java.security.MessageDigest hash=java.security.MessageDigest.getInstance("SHA-256");
+            hash.update(("CoDirex phone v1:"+app.getPackageName()+":"+id+":").getBytes(StandardCharsets.UTF_8));
+            return Base64.getUrlEncoder().withoutPadding().encodeToString(hash.digest(cert));
+        } catch(Exception unavailable) { return null; }
+    }
+
+    // Resolve once on the network worker. Some OEMs expose a product name separately.
+    private static class MarketName {
+        static final String header=read();
+
+        private static String read() {
+            Process process=null;
+            try {
+                process=new ProcessBuilder("/system/bin/getprop","ro.product.marketname").start();
+                if(!process.waitFor(500,java.util.concurrent.TimeUnit.MILLISECONDS) || process.exitValue()!=0) return null;
+                try(java.io.BufferedReader in=new java.io.BufferedReader(
+                        new java.io.InputStreamReader(process.getInputStream(),StandardCharsets.UTF_8))) {
+                    return Pc.marketHeader(android.os.Build.MODEL,in.readLine());
+                }
+            } catch(InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+            } catch(IOException | SecurityException unavailable) {
+                // Keep the standard Android brand and model.
+            } finally {
+                if(process!=null) process.destroy();
+            }
+            return null;
+        }
+    }
+
     private Pc bind(Pc pc) {
+        pc.phoneTag=this::phoneTag;
+        pc.marketName=()->MarketName.header;
+        pc.modelHeader=Pc.modelHeader(android.os.Build.BRAND,android.os.Build.MODEL);
         pc.onUnpaired=()->new android.os.Handler(app.getMainLooper()).post(()->revoke(pc));
         return pc;
     }
@@ -192,6 +234,9 @@ final class Vault {
     }
 
     SecretKey replacementKey(byte[] cert) {
+        try {
+            for(Pc saved:all()) if(Arrays.equals(cert,saved.certificate())) return saved.replacementKey();
+        } catch(Exception unavailable) { /* Try the key retained by Forget. */ }
         try {
             KeyStore store=KeyStore.getInstance("AndroidKeyStore");
             store.load(null);

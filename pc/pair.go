@@ -165,7 +165,22 @@ func pairCode(der []byte, token, challenge string) string {
 	return fmt.Sprintf("%06d", binary.BigEndian.Uint32(pairHash(der, token, challenge))%1000000)
 }
 
+// This hint can select a record to rotate after approval, never authorize access.
+func phoneHint(raw string) string {
+	if len(raw) != 43 {
+		return ""
+	}
+	tag, err := base64.RawURLEncoding.Strict().DecodeString(raw)
+	if err != nil || len(tag) != 32 {
+		return ""
+	}
+	digest := sha256.Sum256(tag)
+	return base64.RawURLEncoding.EncodeToString(digest[:])
+}
+
 type pairRequest struct {
+	model                                          string
+	phoneTag                                       string
 	Commitment, Token, Challenge, ReplacementProof string
 	Cancel                                         bool
 }
@@ -220,6 +235,42 @@ func (p *pairing) allowed(token string) bool {
 
 // Only a successfully read device list can confirm an obsolete login.
 func (p *pairing) access(token string) int {
+	return p.accessWithPhone(token, "", "", "")
+}
+
+// Only upgrade a stored label when this authenticated phone also reports the matching old code.
+func (i identity) phoneUpdate(hash []byte, tag, model, code string) (int, device) {
+	index := -1
+	for n, d := range i.Devices {
+		if d.PhoneTag == tag {
+			tag = ""
+		}
+		if bytes.Equal(d.Digest, hash) {
+			index = n
+		}
+	}
+	if index >= 0 {
+		d := i.Devices[index]
+		if d.PhoneTag != "" {
+			tag = ""
+		}
+		if d.Model == model || (d.Model != "" && d.Model != code) {
+			model = ""
+		}
+		if tag != "" || model != "" {
+			if tag != "" {
+				d.PhoneTag = tag
+			}
+			if model != "" {
+				d.Model = model
+			}
+			return index, d
+		}
+	}
+	return -1, device{}
+}
+
+func (p *pairing) accessWithPhone(token, tag, model, code string) int {
 	h := sha256.Sum256([]byte(token))
 	p.Lock()
 	defer p.Unlock()
@@ -228,6 +279,26 @@ func (p *pairing) access(token string) int {
 	}
 	if !p.contains(h[:]) {
 		return 401
+	}
+	if (tag != "" || model != "") && p.file != "" {
+		if n, _ := p.phoneUpdate(h[:], tag, model, code); n < 0 {
+			return 200
+		}
+		i, err := updateDevices(p.file, func(i *identity) error {
+			n, d := i.phoneUpdate(h[:], tag, model, code)
+			if n < 0 || !bytes.Equal(i.Cert, p.Cert) {
+				return errors.New("Pairing changed")
+			}
+			i.Devices[n] = d
+			return nil
+		})
+		if err == nil {
+			p.identity = i
+		} else if !p.refresh() {
+			return 503
+		} else if !p.contains(h[:]) {
+			return 401
+		}
 	}
 	return 200
 }
@@ -306,17 +377,33 @@ func (p *pairing) pair(req pairRequest, ip string) (int, object) {
 			if !yes {
 				return
 			}
+			var replaced string
 			i, err := updateDevices(p.file, func(i *identity) error {
 				if !bytes.Equal(p.Cert, i.Cert) {
 					return errors.New("Computer identity changed.")
 				}
 				if !i.contains(h[:]) {
-					next := device{Digest: h[:], Address: ip, PairedAt: time.Now().Unix()}
+					next := device{Digest: h[:], Address: ip, PairedAt: time.Now().Unix(), PhoneTag: req.phoneTag, Model: req.model}
+					index := -1
 					for n, old := range i.Devices {
-						if req.replaces(i.Cert, old.Digest) {
-							i.Devices[n] = next
-							return nil
+						if req.replaces(i.Cert, old.Digest) || (req.phoneTag != "" && old.PhoneTag == req.phoneTag) {
+							if index >= 0 {
+								return errors.New("Conflicting phone records")
+							}
+							index = n
 						}
+					}
+					if index >= 0 {
+						old := i.Devices[index]
+						if next.Model == "" {
+							next.Model = old.Model
+						}
+						if old.PhoneTag != "" {
+							next.PhoneTag = old.PhoneTag
+						}
+						replaced = old.id()
+						i.Devices[index] = next
+						return nil
 					}
 					i.Devices = append(i.Devices, next)
 				}
@@ -327,6 +414,7 @@ func (p *pairing) pair(req pairRequest, ip string) (int, object) {
 				return
 			}
 			p.identity = i
+			notifyUnpair(replaced)
 			p.next = time.Time{}
 			p.denied = ""
 		}()
