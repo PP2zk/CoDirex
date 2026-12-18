@@ -197,7 +197,7 @@ func (d *desktopPipe) readDesktopState(ctx context.Context, q editInput, enc *js
 	script := predictionJS
 	feature := "Suggested replies"
 	if q.PredictionScope {
-		args = append(args, true)
+		args = append(args, true, q.PredictionAttempt)
 	}
 	if q.Activity {
 		script = activityJS

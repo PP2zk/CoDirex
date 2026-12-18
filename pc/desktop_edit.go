@@ -48,6 +48,7 @@ type editInput struct {
 	ID, TurnID, HeadID, Text     string
 	Prediction, Activity, Warmup bool
 	Composer                     *composerTask `json:",omitempty"`
+	PredictionAttempt            bool          `json:",omitempty"`
 	PredictionScope              bool          `json:",omitempty"`
 	ActivityHint                 *activityHint `json:",omitempty"`
 	Previous                     string        `json:",omitempty"`

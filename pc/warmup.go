@@ -186,6 +186,12 @@ func (d *desktopPipe) observeWindows(ctx context.Context) {
 			go func() {
 				defer watching.Delete(id)
 				previous := ""
+				var cancelRestore context.CancelFunc
+				defer func() {
+					if cancelRestore != nil {
+						cancelRestore()
+					}
+				}()
 				for ctx.Err() == nil {
 					wait, stop := context.WithTimeout(ctx, 34*time.Second)
 					arg, _ := json.Marshal(previous)
@@ -195,6 +201,16 @@ func (d *desktopPipe) observeWindows(ctx context.Context) {
 						return
 					}
 					d.warm.record(state)
+					if state != previous {
+						if cancelRestore != nil {
+							cancelRestore()
+						}
+						if uuid.MatchString(state) {
+							var visit context.Context
+							visit, cancelRestore = context.WithCancel(ctx)
+							go d.restoreSuggestion(visit, id, state)
+						}
+					}
 					previous = state
 				}
 			}()

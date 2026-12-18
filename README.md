@@ -43,7 +43,7 @@ For new chats, **Computer default** follows the desktop account's saved local pe
 3. Open **CoDirex Settings** and check the network selection. Save any work and quit ChatGPT completely. Start **ChatGPT with CoDirex** and note the reachable IPv4 address and port.
    For Tailscale, connect both devices to your tailnet before launching CoDirex and use the PC’s Tailscale IPv4 address.
 4. Install the APK. Enter the PC address and port (default **8731**) on your phone and tap **Connect**. On the PC, enter the six-digit PIN shown on your phone within two minutes. Cancel unsolicited pairing requests.
-5. Try a disposable chat first. Open **Settings** on Android to enable completion notifications. If alerts arrive late, use **Battery settings** to review background usage. On HyperOS, choose **No restrictions** under Battery saver. Check lock-screen privacy if conversation titles are sensitive.
+5. Try a disposable chat first. Open **Settings** on Android to enable completion notifications. If alerts arrive late, use **Battery settings** to review background usage. On HyperOS, choose **No restrictions** under Battery saver. If your phone offers **Autostart settings**, allow CoDirex to start in the background. Check lock-screen privacy if conversation titles are sensitive.
 
 ## Operation and recovery
 
@@ -54,7 +54,7 @@ For new chats, **Computer default** follows the desktop account's saved local pe
 - The launcher uses privileged local debugging pipes to integrate with the running desktop UI. It can change history loading, effort labels, activity titles and reply suggestions. Start ChatGPT normally after quitting the integrated instance to run without these changes.
 - The PC displays the phone model and a short pairing ID. Android sends a model label and a per-PC identifier derived from the app package, Android ID and PC certificate. Open the chat list once after updating both devices to register an existing pairing. Reinstalling the same signed app in the same Android profile normally preserves this identifier. A fresh PIN approval replaces the matching login. Unmatched older entries stay separate.
 - Local state under `%LOCALAPPDATA%\CoDirex` can include uploaded files, previews and encrypted suggestion data. Unpairing does not erase previously transferred files. To revoke a phone, select it in **CoDirex Settings → Paired devices → Unpair**.
-- **Desktop restarts.** When ChatGPT hands a restart to CoDirex, the launcher reconnects it automatically. After a Windows Store update, you may see ChatGPT open twice. CoDirex checks the update ID and the new installation, then asks the matching instance to exit normally once so it can reopen with phone access. If access stays offline, save your work, quit ChatGPT and reopen **ChatGPT with CoDirex**.
+- **Desktop restarts.** Save your work before confirming a manual restart. CoDirex can force quit the listed instances if they do not close normally. When ChatGPT hands a restart to CoDirex, the launcher reconnects it automatically. After a Windows Store update, you may see ChatGPT open twice. CoDirex checks the update ID and the new installation, then asks the matching instance to exit normally once so it can reopen with phone access. If access stays offline, save your work, quit ChatGPT and reopen **ChatGPT with CoDirex**.
 - For updates, quit the integrated desktop app and replace files in place. Install the new APK over the same signed package. Other application IDs require separate pairing.
 
 ## Build and test

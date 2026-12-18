@@ -149,7 +149,7 @@ public final class MainActivity extends Ui {
                     if (chat.mic.getGlobalVisibleRect(bounds) && bounds.contains((int)event.getRawX(),(int)event.getRawY())) return false;
                     if (chat.editor!=null && chat.editor.getGlobalVisibleRect(bounds)
                             && bounds.contains((int)event.getRawX(),(int)event.getRawY())) return false;
-                    if (chat.draft.getGlobalVisibleRect(bounds) && event.getRawY() < bounds.top) {
+                    if (chat.composer.getGlobalVisibleRect(bounds) && event.getRawY() < bounds.top) {
                         hideKeyboard();
                         chat.draft.clearFocus();
                     }
@@ -204,7 +204,7 @@ public final class MainActivity extends Ui {
             show(new Chat(new JSONObject().put("id",id).put("title","Loading…")));
         } catch(Exception ignored) {toast("Could not open this conversation.");}
     }
-    private boolean openBatteryPage(Intent intent) {
+    private boolean openSettingsPage(Intent intent) {
         try {
             startActivity(intent);
             return true;
@@ -225,9 +225,18 @@ public final class MainActivity extends Ui {
             ?new Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,app)
                 .setPackage("com.miui.securitycenter")
             :new Intent("android.settings.VIEW_ADVANCED_POWER_USAGE_DETAIL",app);
-        if (openBatteryPage(detail)) return;
-        if (!openBatteryPage(new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,app)))
+        if (openSettingsPage(detail)) return;
+        if (!openSettingsPage(new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,app)))
             toast(xiaomi?"Open Settings › Apps › CoDirex › Power.":"Open Settings › Apps › CoDirex › Battery.");
+    }
+
+    private Intent autostartPage() {
+        return new Intent("miui.intent.action.OP_AUTO_START").setPackage("com.miui.securitycenter");
+    }
+
+    private void autostartSettings() {
+        if (!openSettingsPage(autostartPage()))
+            toast("Open Settings › Apps › Permissions › Background autostart.");
     }
 
     void notificationChannel(boolean completion) {
@@ -567,6 +576,11 @@ public final class MainActivity extends Ui {
             gap(page,8);
             boolean xiaomi=xiaomiBatterySettings();
             fill(page,button("Battery settings  ›",FAINT,GREEN,()->batterySettings(xiaomi)));
+            boolean autostart=autostartPage().resolveActivity(getPackageManager())!=null;
+            if (autostart) {
+                gap(page,8);
+                fill(page,button("Autostart settings  ›",FAINT,GREEN,MainActivity.this::autostartSettings));
+            }
             gap(page,12);
             if (pc!=null) {
                 fill(page,label("To hide the ongoing notification, turn off PC connection.",14,MUTED,false));
@@ -575,6 +589,7 @@ public final class MainActivity extends Ui {
             String batteryHint=xiaomi
                 ?"For background notifications, choose No restrictions under Battery saver."
                 :"Allow background usage for notifications. Choose Unrestricted if available.";
+            if (autostart) batteryHint+=" Enable background autostart for CoDirex to keep notifications when you swipe the app away.";
             fill(page,label(batteryHint,14,MUTED,false));
             fill(page,cacheSection);
             cacheSection.setVisibility(View.GONE);
@@ -1396,6 +1411,7 @@ public final class MainActivity extends Ui {
         return -1;
     }
 
+    private static final int ATTACHMENT_GAP_DP=8;
     private enum CardLayout { EDITOR, BUBBLE, MESSAGE, ACTIVITY }
 
     private class EditFiles {
@@ -1561,14 +1577,7 @@ public final class MainActivity extends Ui {
                 LinearLayout content=add(bubble,box(false),WRAP,WRAP,0);
                 String caption=getItem(i);
                 if (names!=null && names.length()>0) {
-                    HorizontalScrollView strip=add(content,new HorizontalScrollView(MainActivity.this),WRAP,WRAP,0);
-                    strip.setHorizontalScrollBarEnabled(false);
-                    LinearLayout images=box(true);
-                    strip.addView(images,WRAP,WRAP);
-                    for (int n=0;n<names.length();n++) {
-                        if(n>0) gap(images,5);
-                        owner.storedCard(images,item,n,names.optString(n,"File"),true,CardLayout.BUBBLE,null);
-                    }
+                    owner.attachmentStrip(content,item,names,CardLayout.BUBBLE);
                     if (!caption.isEmpty()) gap(content,4);
                 }
                 if (!caption.isEmpty()) {
@@ -1812,6 +1821,8 @@ public final class MainActivity extends Ui {
             padding(panel,4,4);
             int width=Math.min(dp(216),anchor.getRootView().getWidth());
             PopupWindow menu=new PopupWindow(panel,width,WRAP,true);
+            // Keep Back and outside taps on the menu without taking the editor's IME connection.
+            menu.setInputMethodMode(PopupWindow.INPUT_METHOD_NOT_NEEDED);
             menu.setBackgroundDrawable(getDrawable(R.drawable.popup_background));
             menu.setElevation(dp(10));
             menu.setOutsideTouchable(true);
@@ -1930,9 +1941,8 @@ public final class MainActivity extends Ui {
             LinearLayout card=box(true);
             FrameLayout.LayoutParams layout=new FrameLayout.LayoutParams(width,dp(78));
             layout.topMargin=dp(8);
-            layout.setMarginEnd(dp(12));
+            layout.setMarginEnd(dp(ATTACHMENT_GAP_DP));
             slot.addView(card,layout);
-            ((LinearLayout.LayoutParams)slot.getLayoutParams()).setMarginEnd(dp(4));
             if(action!=null) {
                 TextView remove=label("×",19,WHITE,true);
                 remove.setGravity(Gravity.CENTER);
@@ -1961,6 +1971,17 @@ public final class MainActivity extends Ui {
             Attachment card=Attachment.stored(pc,this.id,item,index,name,queued);
             cards.put(key,card);
             return card;
+        }
+
+        void attachmentStrip(LinearLayout parent,JSONObject item,JSONArray names,CardLayout layout) {
+            HorizontalScrollView scroll=add(parent,new HorizontalScrollView(MainActivity.this),WRAP,WRAP,0);
+            scroll.setHorizontalScrollBarEnabled(false);
+            LinearLayout strip=box(true);
+            scroll.addView(strip,WRAP,WRAP);
+            for(int n=0;n<names.length();n++) {
+                if(n>0) gap(strip,ATTACHMENT_GAP_DP);
+                storedCard(strip,item,n,names.optString(n,"File"),layout==CardLayout.BUBBLE,layout,null);
+            }
         }
 
         void storedCard(LinearLayout bar,JSONObject item,int index,String name,boolean queued,CardLayout layout,Runnable remove) {
@@ -2344,6 +2365,7 @@ public final class MainActivity extends Ui {
                 }
             }
         }
+        static final int REPLY_TOP_DP=2, MESSAGE_EDGE_DP=12;
         final Rows rows = new Rows() {
             // Keep the focused editor attached when IME insets resize the list.
             @Override public int getViewTypeCount() { return 2; }
@@ -2354,10 +2376,11 @@ public final class MainActivity extends Ui {
                 JSONObject msg = getItem(i);
                 if (editing(msg)) return editor;
                 String role=msg.optString("role"), text=msg.optString("text");
+                boolean beforeUser=i+1<getCount() && "user".equals(getItem(i+1).optString("role"));
                 LinearLayout wrap=box(false);
                 switch (role) {
                     case "media" -> {
-                        padding(wrap,6,6);
+                        wrap.setPadding(dp(6),dp(6),dp(6),dp(beforeUser?MESSAGE_EDGE_DP:6));
                         HorizontalScrollView scroll=fill(wrap,new HorizontalScrollView(MainActivity.this));
                         LinearLayout strip=box(true);
                         scroll.addView(strip,WRAP,WRAP);
@@ -2365,7 +2388,7 @@ public final class MainActivity extends Ui {
                             JSONArray names=media.optJSONArray("attachments");
                             if(names==null) continue;
                             for(int n=0;n<names.length();n++) {
-                                if(strip.getChildCount()>0) gap(strip,6);
+                                if(strip.getChildCount()>0) gap(strip,ATTACHMENT_GAP_DP);
                                 storedCard(strip,media,n,names.optString(n),false,CardLayout.ACTIVITY,null);
                             }
                         }
@@ -2374,7 +2397,7 @@ public final class MainActivity extends Ui {
                         String source=msg.optString("sourceTurn");
                         boolean open=openActivity.contains(source);
                         TextView toggle=label(open?"⌄  Hide activity":"›  Show activity",14,GREEN,true);
-                        padding(wrap,6,2);
+                        wrap.setPadding(dp(6),dp(REPLY_TOP_DP),dp(6),dp(beforeUser?MESSAGE_EDGE_DP:REPLY_TOP_DP));
                         padding(toggle,12,12);
                         clickable(toggle,FAINT,12,()->{
                             int top=wrap.getTop()-list.getPaddingTop();
@@ -2388,20 +2411,21 @@ public final class MainActivity extends Ui {
                     }
                     case "user" -> {
                         wrap.setGravity(Gravity.END);
-                        wrap.setPadding(dp(34),dp(12),dp(6),dp(12));
-                        JSONArray attachments=msg.optJSONArray("attachments");
-                        if (attachments!=null) for(int n=0;n<attachments.length();n++) {
-                            storedCard(wrap,msg,n,attachments.optString(n),false,CardLayout.MESSAGE,null);
-                            gap(wrap,5);
-                        }
+                        wrap.setPadding(dp(34),dp(MESSAGE_EDGE_DP),dp(6),dp(MESSAGE_EDGE_DP));
                         View reply=Questions.replyBubble(MainActivity.this,msg.optJSONArray("questionReplies"));
+                        int end=text.length();
+                        while (end>0 && (Character.isWhitespace(text.charAt(end-1)) || Character.isSpaceChar(text.charAt(end-1)))) end--;
+                        boolean hasBubble=reply!=null || end>0;
+                        JSONArray attachments=msg.optJSONArray("attachments");
+                        if (attachments!=null && attachments.length()>0) {
+                            attachmentStrip(wrap,msg,attachments,CardLayout.MESSAGE);
+                            gap(wrap,hasBubble?MESSAGE_EDGE_DP:5);
+                        }
                         if (reply!=null) {
                             add(wrap,reply,WRAP,WRAP,0);
                             messageBar(wrap,msg,true);
                             break;
                         }
-                        int end=text.length();
-                        while (end>0 && (Character.isWhitespace(text.charAt(end-1)) || Character.isSpaceChar(text.charAt(end-1)))) end--;
                         TextView bubble=label(text.substring(0,end),16,TEXT,false);
                         bubble.setBackground(shape(PALE,21,0)); padding(bubble,16,12);
                         selectableMessage(bubble);
@@ -2409,7 +2433,7 @@ public final class MainActivity extends Ui {
                         messageBar(wrap,msg,true);
                     }
                     case "tool" -> {
-                        padding(wrap,6,2);
+                        wrap.setPadding(dp(6),dp(2),dp(6),dp(beforeUser?MESSAGE_EDGE_DP:2));
                         String key=msg.optString("id");
                         List<JSONObject> batch=tools.get(key);
                         boolean labelled=!msg.optString("activityGroup").isEmpty();
@@ -2446,7 +2470,8 @@ public final class MainActivity extends Ui {
                         padding(wrap,8,10); fill(wrap,label(text,14,RED,false));
                     }
                     default -> {
-                        padding(wrap,8,12);
+                        boolean directReply=i>0 && "assistant".equals(role) && "user".equals(getItem(i-1).optString("role"));
+                        wrap.setPadding(dp(8),dp(directReply?REPLY_TOP_DP:MESSAGE_EDGE_DP),dp(8),dp(MESSAGE_EDGE_DP));
                         markdown.render(wrap,text,target->{
                             if (current==Chat.this) documents.open(pc,id,msg.optString("sourceTurn"),msg.optString("id"),
                                 msg.optBoolean("streaming"),target,network);
@@ -2533,12 +2558,13 @@ public final class MainActivity extends Ui {
             fill(bottom,followUps);
             fill(bottom,access.card);
             fill(bottom,questions.card);
-            HorizontalScrollView tray=fill(bottom,new HorizontalScrollView(MainActivity.this));
-            tray.setHorizontalScrollBarEnabled(false);
-            tray.addView(fileBar,WRAP,WRAP);
-            showFiles();
             fill(bottom,composer);
             composer.setBackground(shape(WHITE,24,LINE));padding(composer,6,5);
+            HorizontalScrollView tray=fill(composer,new HorizontalScrollView(MainActivity.this));
+            tray.setHorizontalScrollBarEnabled(false);
+            padding(tray,6,0);
+            tray.addView(fileBar,WRAP,WRAP);
+            showFiles();
             draft.setText(drafts.getOrDefault(id,""));
             draft.setSelection(draft.length());
             draft.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->alignDraftCaret());

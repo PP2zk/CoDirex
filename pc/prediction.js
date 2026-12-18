@@ -1,4 +1,4 @@
-async function desktopSuggestion([id, turn, probe], runtime, report) {
+async function desktopSuggestion([id, turn, probe, payload], runtime, report) {
     if (location.origin !== "app://-" || window !== window.top) return "";
     // Resolve modules before reading the scope so a React commit during import
     // cannot invalidate a disk lookup at startup.
@@ -58,8 +58,65 @@ async function desktopSuggestion([id, turn, probe], runtime, report) {
         const reader = load("kCjN").G(token,new Map([[token.id,app]]),app);
         const account = reader.get(auth.chatGptAuthenticatedAccountId$), user = reader.get(auth.o);
         if (!account || !user) return "";
+        const client = app.queryClient;
+        const attempts = Symbol.for("codirex.prediction.attempts");
+        if (probe === "lookup" || probe === "restore") {
+            const owner = JSON.stringify([account,user]);
+            const active = () => routed && !router.state.navigation?.location &&
+                router.state.location?.pathname === expected && root[key]?.stateNode?.current === current &&
+                reader.get(auth.chatGptAuthenticatedAccountId$) === account && reader.get(auth.o) === user &&
+                reader.get(load("RxZZ").y,load("B4HU").W().enabled);
+            if (!active()) return "inactive";
+            // Only Desktop can establish eligibility and the current turn. Never
+            // create a query from a filename or replace a native sampling decision.
+            const queries = client.getQueryCache().findAll({queryKey:["cumberbatch",account,user]})
+                .filter(q => {
+                    const t = q.queryKey[3];
+                    return t?.hostId === "local" && t.threadId === id && t.latestTurnId &&
+                        q.getObserversCount() && client.getQueryState(load("Kqqw").p(account,user,t)) === q.state;
+                });
+            if (queries.length !== 1) return "unavailable";
+            const [q] = queries, latest = q.queryKey[3].latestTurnId;
+            let state = q.state;
+            // Desktop starts its cache wait inside the query function. During
+            // that delay only an initial, empty query can yield to a disk hit.
+            const waiting = () => state.fetchStatus === "fetching" && state.status === "pending" &&
+                state.data === undefined && state.dataUpdateCount === 0 && state.errorUpdateCount === 0 &&
+                typeof q.cancel === "function";
+            const eligible = () => active() && q.getObserversCount() && !client[attempts]?.has(q) &&
+                client.getQueryState(q.queryKey) === state && !state.isInvalidated &&
+                (waiting() || state.fetchStatus === "idle" && (state.status === "pending" && state.data === undefined ||
+                    state.status === "success" && state.data === null));
+            if (!eligible()) {
+                if (probe !== "lookup") return "";
+                if (state.isInvalidated) return "invalidated";
+                if (state.data != null) return "present";
+                return client[attempts]?.has(q) ? "sampled" : "busy";
+            }
+            const stamp = [state.dataUpdatedAt,state.dataUpdateCount,state.status].join("/");
+            if (probe === "lookup") return JSON.stringify({owner,turn:latest,stamp});
+            if (owner !== payload.owner || latest !== turn || stamp !== payload.stamp || !payload.text) return "";
+            if (await load("GaA7").appServices.cumberbatch.isEnabledByRemoteConfig() !== true) return "disabled";
+            if (!eligible()) return "";
+            const early = waiting();
+            if (early) {
+                // Abort just this catch-up wait so its eventual null cannot
+                // overwrite the accepted reply. Revalidate after cancellation.
+                await q.cancel({revert:true});
+                state = q.state;
+                if (state.fetchStatus !== "idle" || state.status !== "pending" || !eligible()) return "";
+            }
+            client.setQueryData(q.queryKey,{text:payload.text,responseId:payload.responseId,
+                sourceTurnId:turn,generationTrigger:"catch_up",requestedAt:Date.now()});
+            report("ready");
+            return early ? "restored-waiting" : "restored";
+        }
         const target = {hostId:"local",threadId:id,latestTurnId:turn};
         const query = load("Kqqw").p(account,user,target);
+        if (probe === true && payload === true) {
+            const q = client.getQueryCache().find({queryKey:query,exact:true});
+            if (q) (client[attempts] ??= new WeakSet()).add(q);
+        }
         const value = app.queryClient.getQueryData(query);
         const state = app.queryClient.getQueryState(query);
         report("ready");

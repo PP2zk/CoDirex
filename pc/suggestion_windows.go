@@ -28,7 +28,7 @@ type savedSuggestion struct {
 type suggestionStore struct {
 	mu      sync.Mutex
 	dir     string
-	probe   func(string, string) suggestionScope
+	probe   func(string, string, bool) suggestionScope
 	pending map[string]*savedSuggestion
 }
 
@@ -44,7 +44,7 @@ func newSuggestionStore(pipe string) *suggestionStore {
 	if dir == "" || pipe == "" {
 		return nil
 	}
-	return &suggestionStore{dir: dir, pending: make(map[string]*savedSuggestion), probe: func(id, turn string) suggestionScope {
+	return &suggestionStore{dir: dir, pending: make(map[string]*savedSuggestion), probe: func(id, turn string, attempt bool) suggestionScope {
 		ctx, cancel := context.WithTimeout(context.Background(), 1200*time.Millisecond)
 		defer cancel()
 		conn, err := winio.DialPipeContext(ctx, pipe)
@@ -55,7 +55,7 @@ func newSuggestionStore(pipe string) *suggestionStore {
 		deadline, _ := ctx.Deadline()
 		conn.SetDeadline(deadline)
 		var scope suggestionScope
-		if json.NewEncoder(conn).Encode(editInput{Prediction: true, PredictionScope: true, ID: id, TurnID: turn}) != nil || json.NewDecoder(conn).Decode(&scope) != nil {
+		if json.NewEncoder(conn).Encode(editInput{Prediction: true, PredictionScope: true, PredictionAttempt: attempt, ID: id, TurnID: turn}) != nil || json.NewDecoder(conn).Decode(&scope) != nil {
 			return suggestionScope{}
 		}
 		return scope
@@ -151,7 +151,7 @@ func (s *suggestionStore) request(line []byte) json.RawMessage {
 	if _, err := os.Stat(filepath.Join(s.dir, entry.Thread)); err != nil {
 		return nil
 	}
-	scope := s.probe(entry.Thread, entry.Turn)
+	scope := s.probe(entry.Thread, entry.Turn, true)
 	saved := readSavedSuggestion(s.dir, scope.Owner, entry.Thread, entry.Turn)
 	if saved.Result == nil {
 		return nil
@@ -214,7 +214,7 @@ func (s *suggestionStore) reply(line []byte) {
 			if !valid {
 				return
 			}
-			scope := s.probe(entry.Thread, entry.Turn)
+			scope := s.probe(entry.Thread, entry.Turn, false)
 			if scope.Owner == "" || scope.Text != prediction.Suggestion || (result.ResponseID != "" && scope.ResponseID != result.ResponseID) {
 				continue
 			}
@@ -249,4 +249,83 @@ func (s *suggestionStore) reply(line []byte) {
 			return
 		}
 	}()
+}
+
+func restoredCandidate(saved savedSuggestion, owner, stamp string) object {
+	var result struct{ Text, ResponseID, SourceTurnID string }
+	var body struct{ Suggestion string }
+	if saved.Text == "" || json.Unmarshal(saved.Result, &result) != nil ||
+		(result.SourceTurnID != "" && result.SourceTurnID != saved.Turn) ||
+		json.Unmarshal([]byte(result.Text), &body) != nil || body.Suggestion != saved.Text {
+		return nil
+	}
+	return object{"owner": owner, "stamp": stamp, "responseId": result.ResponseID, "text": saved.Text}
+}
+
+// Follow desktop visits even without a phone. Authentication, the composer
+// and a skipped catch-up query may settle at different times after boot.
+func (d *desktopPipe) restoreSuggestion(ctx context.Context, target, id string) {
+	dir := suggestionDir()
+	if dir == "" || !uuid.MatchString(id) {
+		return
+	}
+	if _, err := os.Stat(filepath.Join(dir, id)); err != nil {
+		return
+	}
+	evaluate := func(args ...any) string {
+		call, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		data, _ := json.Marshal(args)
+		return d.windowValue(call, target, predictionJS, data, "Suggested replies")
+	}
+	// A mounted timeline can still refer to an older turn. Re-resolve the
+	// native target on every attempt, including after a disk miss.
+	retrySuggestion(ctx, d.closed, dir, id, evaluate, []time.Duration{
+		0, 250 * time.Millisecond, time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 15 * time.Second, 30 * time.Second,
+	})
+}
+
+func retrySuggestion(ctx context.Context, closed <-chan struct{}, dir, id string, evaluate func(...any) string, delays []time.Duration) string {
+	status := "waiting"
+	for _, delay := range delays {
+		select {
+		case <-ctx.Done():
+			return "left-" + status
+		case <-closed:
+			return "closed"
+		case <-time.After(delay):
+		}
+		var key struct{ Owner, Turn, Stamp string }
+		value := evaluate(id, "", "lookup")
+		switch value {
+		case "present", "sampled":
+			return value
+		case "unavailable", "busy", "inactive", "invalidated":
+			status = value
+			continue
+		}
+		if json.Unmarshal([]byte(value), &key) != nil || key.Stamp == "" {
+			status = "waiting"
+			continue
+		}
+		saved := readSavedSuggestion(dir, key.Owner, id, key.Turn)
+		candidate := restoredCandidate(saved, key.Owner, key.Stamp)
+		if candidate == nil {
+			status = "disk-miss"
+			continue
+		}
+		if ctx.Err() != nil {
+			return "left"
+		}
+		status = "changed"
+		switch evaluate(id, key.Turn, "restore", candidate) {
+		case "restored-waiting":
+			return "restored-waiting"
+		case "restored":
+			return "restored"
+		case "disabled":
+			return "disabled"
+		}
+	}
+	return status
 }

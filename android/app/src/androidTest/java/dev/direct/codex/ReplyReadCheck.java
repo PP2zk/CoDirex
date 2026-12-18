@@ -229,6 +229,51 @@ final class ReplyReadCheck {
     private static boolean posted(NotificationManager manager) {
         return Arrays.stream(manager.getActiveNotifications()).anyMatch(n->"chat".equals(n.getTag()) && n.getId()==2);
     }
+    private static void tapCenter(Instrumentation test,android.view.View target) throws Exception {
+        int[] xy=new int[2];
+        target.getLocationOnScreen(xy);
+        int x=xy[0]+target.getWidth()/2, y=xy[1]+target.getHeight()/2;
+        long t=android.os.SystemClock.uptimeMillis();
+        test.sendPointerSync(android.view.MotionEvent.obtain(t,t,0,x,y,0));
+        test.sendPointerSync(android.view.MotionEvent.obtain(t,t+20,1,x,y,0));
+        settle(test);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void draftPhoto(Instrumentation test,MainActivity ui,Object chat,EditText draft,boolean visible) throws Exception {
+        var resolver=ui.getContentResolver();
+        var uri=UploadCheck.create(resolver,new ArrayList<>(),"draft.png","image/png");
+        try {
+            try(var out=resolver.openOutputStream(uri)) {
+                swatch(0xff467cee).compress(android.graphics.Bitmap.CompressFormat.PNG,100,out);
+            }
+            Attachment photo=new Attachment(resolver,uri);
+            var add=new FutureTask<LinearLayout>(()->{
+                ((List<Attachment>)field(chat,"files").get(chat)).add(photo);
+                Method show=chat.getClass().getDeclaredMethod("showFiles");
+                show.setAccessible(true);
+                show.invoke(chat);
+                return (LinearLayout)field(chat,"fileBar").get(chat);
+            });
+            test.runOnMainSync(add);
+            settle(test);
+            var row=add.get();
+            var slot=(FrameLayout)row.getChildAt(0);
+            int ime=android.view.WindowInsets.Type.ime();
+            tapCenter(test,slot.getChildAt(0));
+            check(!draft.hasWindowFocus() && draft.getRootWindowInsets().isVisible(ime)==visible,"photo preview changed IME");
+            test.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK);
+            settle(test);
+            check(draft.hasWindowFocus() && draft.hasFocus() && draft.getRootWindowInsets().isVisible(ime)==visible,
+                "photo dismissal changed draft focus or IME");
+            tapCenter(test,slot.getChildAt(1));
+            check(row.getChildCount()==0 && draft.hasFocus() && draft.getRootWindowInsets().isVisible(ime)==visible,
+                "photo removal changed draft focus or IME");
+        } finally {
+            resolver.delete(uri,null,null);
+        }
+    }
+
     private static void settle(Instrumentation test) throws Exception {
         test.waitForIdleSync();
         Thread.sleep(400);
@@ -396,15 +441,50 @@ final class ReplyReadCheck {
                 field(chat,"following").setBoolean(chat,false);
                 field(chat,"scrolling").setBoolean(chat,true);
                 List<JSONObject> history=(List<JSONObject>)field(chat,"history").get(chat);
+                Method rebuild=type.getDeclaredMethod("rebuildRows");
+                rebuild.setAccessible(true);
+                BaseAdapter rows=(BaseAdapter)field(chat,"rows").get(chat);
+                ListView parent=(ListView)field(chat,"list").get(chat);
+                history.add(new JSONObject().put("role","user").put("text","Question"));
+                history.add(new JSONObject().put("role","assistant").put("text","Answer"));
+                history.add(new JSONObject().put("role","assistant").put("text","More"));
+                rebuild.invoke(chat);
+                var direct=rows.getView(1,null,parent);
+                var next=rows.getView(2,null,parent);
+                history.add(1,new JSONObject().put("role","activity").put("sourceTurn","example"));
+                rebuild.invoke(chat);
+                var activity=rows.getView(1,null,parent);
+                check(direct.getPaddingTop()==activity.getPaddingTop() && direct.getPaddingTop()<next.getPaddingTop()
+                    && direct.getPaddingBottom()==next.getPaddingBottom(),"reply spacing after user message");
+                history.set(2,new JSONObject().put("role","user").put("text","Follow up"));
+                rebuild.invoke(chat);
+                var beforeUser=rows.getView(1,null,parent);
+                history.set(1,new JSONObject().put("role","assistant").put("text","Done").put("finalReply",true));
+                rebuild.invoke(chat);
+                var completedRow=rows.getView(1,null,parent);
+                check(beforeUser.getPaddingBottom()==completedRow.getPaddingBottom()
+                    && beforeUser.getPaddingBottom()>activity.getPaddingBottom()
+                    && beforeUser.getPaddingTop()==activity.getPaddingTop(),"activity spacing before user message");
+                JSONObject withFiles=history.get(2).put("attachments",new org.json.JSONArray().put("a.jpg").put("b.jpg"))
+                    .put("photos",new org.json.JSONArray("[0,1]"));
+                rebuild.invoke(chat);
+                var captioned=(LinearLayout)rows.getView(2,null,parent);
+                var sentStrip=(LinearLayout)((HorizontalScrollView)captioned.getChildAt(0)).getChildAt(0);
+                check(sentStrip.getOrientation()==LinearLayout.HORIZONTAL && sentStrip.getChildCount()==3
+                    && sentStrip.getChildAt(1).getLayoutParams().width==ui.dp(8)
+                    && captioned.getChildAt(1).getLayoutParams().height==ui.dp(12),"sent photo strip and caption spacing");
+                withFiles.put("text"," ");
+                rebuild.invoke(chat);
+                var filesOnly=(LinearLayout)rows.getView(2,null,parent);
+                check(filesOnly.getChildAt(1).getLayoutParams().height==ui.dp(5),"attachment-only spacing");
+                history.clear();
                 for (String turn:new String[]{"zero","one","two"}) {
                     history.add(new JSONObject().put("sourceTurn",turn).put("id","a-"+turn)
                         .put("role","assistant").put("finalReply",!turn.equals("two")).put("timeMs",123456789L)
                         .put("text",String.join("\n\n",Collections.nCopies(turn.equals("zero")?1:45,turn))));
                 }
-                Method rebuild=type.getDeclaredMethod("rebuildRows");
-                rebuild.setAccessible(true);
                 rebuild.invoke(chat);
-                ((BaseAdapter)field(chat,"rows").get(chat)).notifyDataSetChanged();
+                rows.notifyDataSetChanged();
                 ui.root.removeAllViews();
                 ui.flex(ui.root,(LinearLayout)field(chat,"body").get(chat));
                 ListView list=(ListView)field(chat,"list").get(chat);
@@ -459,6 +539,41 @@ final class ReplyReadCheck {
             LinearLayout body=(LinearLayout)field(chat,"body").get(chat);
             LinearLayout composer=(LinearLayout)field(chat,"composer").get(chat);
             EditText regular=(EditText)field(chat,"draft").get(chat);
+            LinearLayout filesRow=(LinearLayout)field(chat,"fileBar").get(chat);
+            HorizontalScrollView tray=(HorizontalScrollView)filesRow.getParent();
+            // Apply the running turn's action row before measuring the empty composer.
+            FutureTask<Void> syncActions=new FutureTask<>(()->{
+                Method refresh=chat.getClass().getDeclaredMethod("buttons");
+                refresh.setAccessible(true);
+                refresh.invoke(chat);
+                return null;
+            });
+            test.runOnMainSync(syncActions);
+            syncActions.get();
+            settle(test);
+            int emptyHeight=composer.getHeight();
+            FutureTask<Void> addFiles=new FutureTask<>(()->{
+                var files=(List<Attachment>)field(chat,"files").get(chat);
+                files.add(new Attachment("notes.bin",120,null));
+                files.add(new Attachment("data.bin",240,null));
+                Method show=chat.getClass().getDeclaredMethod("showFiles");
+                show.setAccessible(true);
+                show.invoke(chat);
+                return null;
+            });
+            test.runOnMainSync(addFiles);
+            addFiles.get();
+            settle(test);
+            check(tray.isShown() && composer.getChildAt(0)==tray && tray.getBottom()<=composer.getChildAt(1).getTop()
+                && filesRow.getChildCount()==2,"draft attachments inside composer above input");
+            var firstSlot=(FrameLayout)filesRow.getChildAt(0);
+            check(filesRow.getChildAt(1).getLeft()-firstSlot.getLeft()-firstSlot.getChildAt(0).getRight()==ui.dp(8),
+                "draft attachment gap including remove button space");
+            test.runOnMainSync(()->{
+                for(int n=0;n<2;n++) ((FrameLayout)filesRow.getChildAt(0)).getChildAt(1).performClick();
+            });
+            settle(test);
+            check(!tray.isShown() && composer.getHeight()==emptyHeight,"empty composer height after attachment removal");
             for (int i=0;i<3;i++) {
                 boolean attached=i==2;
                 FutureTask<EditText> start=new FutureTask<>(()->{
@@ -644,6 +759,34 @@ final class ReplyReadCheck {
             android.view.View pill=(android.view.View)pills.get(0).getParent();
             LinearLayout wrapper=(LinearLayout)pill.getParent();
             check(wrapper.getChildAt(wrapper.indexOfChild(pill)-1).getHeight()==ui.dp(16),"diff top gap");
+            var attach=(android.view.View)field(chat,"attach").get(chat);
+            test.runOnMainSync(()->{
+                draft.requestFocus();
+                ui.getSystemService(android.view.inputmethod.InputMethodManager.class).showSoftInput(draft,0);
+            });
+            settle(test);
+            int ime=android.view.WindowInsets.Type.ime();
+            check(draft.getRootWindowInsets().isVisible(ime),"keyboard before attachment menu");
+            boolean supported=field(chat,"supportsFiles").getBoolean(chat);
+            field(chat,"supportsFiles").setBoolean(chat,true);
+            test.runOnMainSync(attach::performClick);
+            settle(test);
+            ArrayList<android.view.View> menus=new ArrayList<>();
+            test.runOnMainSync(()->{
+                for(var root:android.view.inspector.WindowInspector.getGlobalWindowViews())
+                    root.findViewsWithText(menus,"Photos & videos",android.view.View.FIND_VIEWS_WITH_TEXT);
+            });
+            check(menus.size()==1,"main attachment menu missing");
+            check(draft.hasFocus() && draft.getRootWindowInsets().isVisible(ime),"attachment menu hid keyboard");
+            test.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK);
+            settle(test);
+            check(!menus.get(0).isAttachedToWindow() && draft.hasFocus() && draft.getRootWindowInsets().isVisible(ime),
+                "Back should dismiss just the attachment menu");
+            field(chat,"supportsFiles").setBoolean(chat,supported);
+            draftPhoto(test,ui,chat,draft,true);
+            test.runOnMainSync(ui::hideKeyboard);
+            settle(test);
+            draftPhoto(test,ui,chat,draft,false);
             Method result=chat.getClass().getDeclaredMethod("editResult",Pc.class,AlertDialog.class,boolean.class);
             result.setAccessible(true);
             FutureTask<Void> dialogs=new FutureTask<>(()->{

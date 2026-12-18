@@ -156,27 +156,23 @@ function Assert-CoDirexProcess($process, $instance) {
 
 function Request-CoDirexExit($Instances, $Status) {
     $ids = ($Instances.ProcessId | Sort-Object) -join ', '
-    if (!(Confirm-CoDirexExit "ChatGPT is already running (PID $ids).`n`n$Status`n`nQuit all listed instances and restart ChatGPT with CoDirex? Active tasks may stop. Save your work first.")) { return $false }
+    if (!(Confirm-CoDirexExit "ChatGPT is already running (PID $ids).`n`n$Status`n`nRestart ChatGPT with CoDirex?`n`nCoDirex will close the listed instances and force quit any that stay open. Active tasks may stop and unsaved work may be lost.")) { return $false }
 
     $targets = @()
     try {
         foreach ($instance in $Instances) {
             $process = [Diagnostics.Process]::GetProcessById($instance.ProcessId)
             $targets += $process
-            # Pin the process handle across both prompts, including a possible PID reuse.
+            # Keep the verified handle through both exit attempts to guard against PID reuse.
             Assert-CoDirexProcess $process $instance
         }
         foreach ($process in $targets) {
             if (!$process.HasExited) { [void]$process.CloseMainWindow() }
         }
-        $remaining = @($targets | Where-Object { !$_.WaitForExit(4000) })
-        if ($remaining.Count) {
-            $ids = $remaining.Id -join ', '
-            if (!(Confirm-CoDirexExit "ChatGPT is still running (PID $ids).`n`nForce quit these processes and restart with CoDirex? Unsaved work may be lost.")) { return $false }
-            foreach ($process in $remaining) {
-                if (!$process.HasExited) { $process.Kill() }
-                if (!$process.WaitForExit(5000)) { throw 'ChatGPT did not exit. Restart cancelled.' }
-            }
+        foreach ($process in $targets) {
+            if ($process.WaitForExit(4000)) { continue }
+            if (!$process.HasExited) { $process.Kill() }
+            if (!$process.WaitForExit(5000)) { throw 'ChatGPT did not exit. Restart cancelled.' }
         }
         return $true
     } finally {

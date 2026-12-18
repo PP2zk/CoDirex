@@ -53,6 +53,8 @@ final class PhotoViewer extends View {
                 insets.getSystemWindowInsetRight(),insets.getSystemWindowInsetBottom());
             return insets;
         });
+        // Keep the underlying editor connected to the IME while the preview covers it.
+        dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM);
         dialog.setContentView(root);
         dialog.setOnDismissListener(d->{viewer.closed=true;viewer.bitmap=null;});
         dialog.show();

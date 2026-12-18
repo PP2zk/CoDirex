@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"os"
 	"testing"
@@ -18,7 +19,7 @@ func TestDesktopSuggestionPersistence(t *testing.T) {
 	open := func(owner, confirmed string) *broker {
 		b := newBroker(&server)
 		b.desktop = &desktop
-		b.suggestions = &suggestionStore{dir: dir, pending: map[string]*savedSuggestion{}, probe: func(thread, source string) suggestionScope {
+		b.suggestions = &suggestionStore{dir: dir, pending: map[string]*savedSuggestion{}, probe: func(thread, source string, attempt bool) suggestionScope {
 			return suggestionScope{Owner: owner, Text: confirmed, ResponseID: "resp"}
 		}}
 		return b
@@ -85,6 +86,40 @@ func TestDesktopSuggestionPersistence(t *testing.T) {
 	}
 	event(suppressed, "account/updated", "")
 	save()
+	// Cold launch can expose the previous turn before the latest page arrives.
+	lookups := 0
+	evaluate := func(args ...any) string {
+		if args[2] == "lookup" {
+			lookups++
+			target := next
+			if lookups > 1 {
+				target = turn
+			}
+			key, _ := json.Marshal(object{"owner": "account", "turn": target, "stamp": "revision"})
+			return string(key)
+		}
+		if args[1] != turn || args[3].(object)["text"] != text {
+			t.Fatal("wrong restore target")
+		}
+		return "restored"
+	}
+	if got := retrySuggestion(context.Background(), nil, dir, id, evaluate, []time.Duration{0, 0}); got != "restored" || lookups != 2 {
+		t.Fatal(got, lookups)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	got := retrySuggestion(ctx, nil, dir, id, func(...any) string { cancel(); return "busy" }, []time.Duration{0, time.Hour})
+	if got != "left-busy" {
+		t.Fatal(got)
+	}
+	saved := readSavedSuggestion(dir, "account", id, turn)
+	candidate := restoredCandidate(saved, "account", "revision")
+	if candidate["text"] != text || candidate["responseId"] != "resp" || len(candidate) != 4 {
+		t.Fatal("missing or excessive renderer payload")
+	}
+	saved.Text = "changed"
+	if restoredCandidate(saved, "account", "revision") != nil {
+		t.Fatal("restored unconfirmed text")
+	}
 	old := time.Now().Add(-365 * 24 * time.Hour)
 	if err := os.Chtimes(path, old, old); err != nil {
 		t.Fatal(err)
@@ -105,7 +140,7 @@ func TestDesktopSuggestionPersistence(t *testing.T) {
 		}
 		defer conn.Close()
 		var q editInput
-		done <- json.NewDecoder(conn).Decode(&q) == nil && q.PredictionScope && q.Prediction && q.ID == id && q.TurnID == turn && json.NewEncoder(conn).Encode(object{"owner": "account"}) == nil
+		done <- json.NewDecoder(conn).Decode(&q) == nil && q.PredictionAttempt && q.PredictionScope && q.Prediction && q.ID == id && q.TurnID == turn && json.NewEncoder(conn).Encode(object{"owner": "account"}) == nil
 	}()
 	request(b, "restart", turn, kind, true)
 	if !<-done {

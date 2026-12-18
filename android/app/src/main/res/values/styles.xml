@@ -18,8 +18,9 @@
     <style name="AppPopupMenu" parent="@android:style/Widget.Material.Light.PopupMenu">
         <item name="android:popupBackground">@drawable/popup_background</item>
     </style>
+    <integer name="attachment_menu_duration">160</integer>
     <style name="AttachmentPopup">
         <item name="android:windowEnterAnimation">@anim/attachment_enter</item>
-        <item name="android:windowExitAnimation">@android:anim/fade_out</item>
+        <item name="android:windowExitAnimation">@anim/attachment_exit</item>
     </style>
 </resources>

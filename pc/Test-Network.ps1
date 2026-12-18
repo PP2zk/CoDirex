@@ -80,6 +80,9 @@ Write-Host 'Desktop instance checks passed.'
 # Only exercise exit on a windowless child created by this test.
 function Confirm-CoDirexExit($Message) {
     if (!$answers.Count) { throw "Unexpected prompt: $Message" }
+    if ($Message -notmatch 'force quit' -or $Message -notmatch 'unsaved work' -or !$Message.Contains([string]$child.Id)) {
+        throw 'Restart prompt must identify the target and warn about forced exit and data loss'
+    }
     return $answers.Dequeue()
 }
 $child = Start-Process -FilePath powershell.exe -ArgumentList '-NoProfile -Command "Start-Sleep -Seconds 30"' -WindowStyle Hidden -PassThru
@@ -94,10 +97,6 @@ try {
     try { Request-CoDirexExit @($row) 'Test'; throw 'Accepted stale PID' }
     catch { if ($_.Exception.Message -notmatch 'could not be verified') { throw } }
     $row = Get-CimInstance Win32_Process -Filter "ProcessId=$($child.Id)"
-    $answers.Enqueue($true)
-    $answers.Enqueue($false)
-    if ((Request-CoDirexExit @($row) 'Test') -or $child.HasExited) { throw 'Forced exit without consent' }
-    $answers.Enqueue($true)
     $answers.Enqueue($true)
     if (!(Request-CoDirexExit @($row) 'Test') -or !$child.HasExited -or $answers.Count) { throw 'Restart failed' }
 } finally {
