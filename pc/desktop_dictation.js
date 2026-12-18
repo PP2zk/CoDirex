@@ -1,13 +1,14 @@
-async function transcribePhoneRecording(audio) {
+async function transcribePhoneRecording(audio, runtime, report) {
     if (location.origin !== "app://-" || window !== window.top) return null;
-    const entry = Array.from(document.scripts).find(s => /^app:\/\/-\/assets\/348410\.[a-f0-9]+\.js$/.test(s.src));
-    if (!entry) return null;
-    const {__webpack_require__: load} = await import(entry.src);
+    const load = await runtime();
+    if (!load) return null;
     // Desktop 26.1212 exports the audio-only operation separately from history and the composer.
-    if (!load?.m?.Slyv || !load.m.mpID ||
-        !String(load.m.Slyv).includes("durationMs") || !String(load.m.mpID).includes('"/transcribe"')) return null;
+    const audioFactory = load.factoryFor("Slyv"), endpoint = load.factoryFor("mpID");
+    if (!audioFactory || !endpoint ||
+        !String(audioFactory).includes("durationMs") || !String(endpoint).includes('"/transcribe"')) { report("audio-module"); return null; }
     const transcribe = load("Slyv").$;
-    if (typeof transcribe !== "function") return null;
+    if (typeof transcribe !== "function") { report("audio-export"); return null; }
+    report("ready");
     const bytes = Uint8Array.from(atob(audio), c => c.charCodeAt(0));
     // The desktop operation already retries transient failures. Never expose raw exceptions.
     const signal = AbortSignal.timeout(45000);

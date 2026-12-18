@@ -17,7 +17,11 @@ import (
 	"time"
 )
 
-const fileThread = "01a27dcb-abf3-7cf3-9517-000000000000"
+const (
+	fileThread           = "01a27dcb-abf3-7cf3-9517-000000000000"
+	mismatchedFileThread = "01a27dcb-abf3-7cf3-9517-111111111111"
+	hiddenFileThread     = "01a27dcb-abf3-7cf3-9517-222222222222"
+)
 
 type fileFixture struct {
 	rpc
@@ -28,10 +32,17 @@ func (f fileFixture) call(_ context.Context, method string, p object, out any) e
 	var data object
 	switch method {
 	case "thread/list":
-		if p["currentAccountOnly"] != true || len(p["includedThreadIds"].([]string)) != 1 {
-			return fmt.Errorf("missing account filter")
+		ids, _ := p["includedThreadIds"].([]string)
+		if len(ids) != 1 || p["limit"] != 1 || p["archived"] != false || p["useStateDbOnly"] != true {
+			return fmt.Errorf("unexpected local thread lookup: %v", p)
 		}
-		data = object{"data": []thread{{ID: fileThread, ProjectID: "example"}}}
+		// This reply belongs to a previous sign-in. An account-only query misses it.
+		data = object{"data": []thread{}}
+		if ids[0] == fileThread && p["currentAccountOnly"] == nil {
+			data["data"] = []thread{{ID: fileThread, ProjectID: "example"}}
+		} else if ids[0] == mismatchedFileThread {
+			data["data"] = []thread{{ID: fileThread}}
+		}
 	case "thread/items/read":
 		data = object{"data": []entry{{TurnID: "turn", Item: item{ID: "reply", Type: "agentMessage", Text: f.text}}}}
 	case "project/read":
@@ -87,7 +98,8 @@ func TestLinkedFiles(t *testing.T) {
 	}
 	send("GET", ref, "", 401, "Authorization", "Bearer unknown")
 	send("GET", ref, "", 405, "Origin", "https://example.com")
-	send("GET", ref, "", 403, "thread", "01a27dcb-abf3-7cf3-9517-111111111111")
+	send("GET", ref, "", 403, "thread", mismatchedFileThread)
+	send("GET", ref, "", 403, "thread", hiddenFileThread)
 	send("GET", ref, "", 409, "item", "not-the-reply")
 	send("GET", private, "", 403)
 	send("GET", ref, private, 403)

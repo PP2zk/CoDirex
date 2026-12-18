@@ -16,6 +16,8 @@ import (
 	"time"
 )
 
+const phoneReadsHeader = "X-CoDirex-Phone-Reads"
+
 type api struct {
 	*service
 	*pairing
@@ -113,6 +115,7 @@ func (a api) route(r *http.Request) (int, object) {
 	var err error
 	switch r.URL.Path {
 	case "/threads":
+		q.phoneReads = r.Header.Get(phoneReadsHeader) == "1"
 		result, err = a.list(ctx, q)
 	case "/document":
 		result, err = a.fileDocument(ctx, q)

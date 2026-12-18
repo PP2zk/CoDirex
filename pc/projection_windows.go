@@ -17,21 +17,18 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-const projectionVersion = "0.178.0-alpha.5"
-
 // Read only the projection corresponding to the file named by thread/read.
 // No discovery by phone-supplied path, no ancestor file reads, no migrations.
 func localProjectionHome(line []byte) string {
 	var init struct {
-		Result struct{ CodexHome, UserAgent string }
+		Result struct{ CodexHome string }
 	}
 	if json.Unmarshal(line, &init) != nil {
 		return ""
 	}
-	// Product names can contain spaces. Only the first product supplies the version.
-	product, rest, ok := strings.Cut(init.Result.UserAgent, "/")
-	version, _, _ := strings.Cut(rest, " ")
-	if !ok || strings.TrimSpace(product) == "" || version != projectionVersion {
+	// The CLI version does not establish the format of a particular leaf.
+	// Resolve only a local home here. Each read verifies its own projection.
+	if !localDrive(strings.TrimPrefix(init.Result.CodexHome, `\\?\`)) {
 		return ""
 	}
 	return init.Result.CodexHome
@@ -58,8 +55,22 @@ func projectedOpening(ctx context.Context, home string, t thread, id string) []e
 	return projectionRows(ctx, home, t, turn{ID: id}, true, nil)
 }
 
+// A subagent lifecycle event is a standalone item, not a tool call. Keep
+// its original payload and defer unfamiliar lifecycle formats to Desktop.
+func validSubAgentActivity(raw string) bool {
+	var a struct{ Kind, AgentThreadID, AgentPath *string }
+	if json.Unmarshal([]byte(raw), &a) != nil || a.Kind == nil || a.AgentThreadID == nil || a.AgentPath == nil {
+		return false
+	}
+	switch *a.Kind {
+	case "started", "interacted", "interrupted", "completed":
+		return true
+	}
+	return false
+}
+
 func projectionRows(ctx context.Context, home string, t thread, tr turn, opening bool, page *desktopItemPage) []entry {
-	if home == "" || t.HistoryMode != "paginated" || t.CLIVersion != projectionVersion ||
+	if home == "" || t.HistoryMode != "paginated" ||
 		!uuid.MatchString(t.ID) || !uuid.MatchString(tr.ID) {
 		return nil
 	}
@@ -103,10 +114,13 @@ func projectionRows(ctx context.Context, home string, t thread, tr turn, opening
 		boundary = page.boundary()
 		order = page.order()
 	}
+	// Preparing the indexed query checks required tables, columns and index.
+	// Check migration completion in the same snapshot, allowing additive upgrades.
 	sql := fmt.Sprintf(`SELECT i.item_json,i.started_at_ms,i.completed_at_ms,i.item_id,i.rollout_ordinal
  FROM thread_items i INDEXED BY idx_thread_items_by_turn_page
  WHERE i.thread_id='%[1]s' AND i.turn_id='%[2]s'
- AND (SELECT max(version) FROM _sqlx_migrations)=11
+ AND EXISTS (SELECT 1 FROM _sqlx_migrations)
+ AND NOT EXISTS (SELECT 1 FROM _sqlx_migrations WHERE success IS NOT 1)
  AND EXISTS (SELECT 1 FROM thread_turns t JOIN thread_history_projection_state p USING(thread_id)
  WHERE t.thread_id='%[1]s' AND t.turn_id='%[2]s' AND t.root_turn_id=t.turn_id
  AND %[3]s AND t.rollout_ordinal>%[5]d
@@ -116,7 +130,8 @@ func projectionRows(ctx context.Context, home string, t thread, tr turn, opening
  AND (t.final_agent_item_id IS NULL OR EXISTS (SELECT 1 FROM thread_items a WHERE a.thread_id=t.thread_id AND a.turn_id=t.turn_id AND a.item_id=t.final_agent_item_id))
  AND p.next_rollout_byte_offset=%[6]d AND p.items_revision_byte_offset=%[6]d
  AND NOT EXISTS (SELECT 1 FROM thread_items j WHERE j.thread_id=t.thread_id AND j.turn_id=t.turn_id
- AND (j.rollout_ordinal<t.rollout_ordinal OR j.rollout_ordinal>=p.next_rollout_ordinal OR j.updated_at_ordinal>=p.next_rollout_ordinal)))
+ AND (typeof(j.rollout_ordinal)<>'integer' OR typeof(j.updated_at_ordinal)<>'integer'
+ OR j.rollout_ordinal<t.rollout_ordinal OR j.rollout_ordinal>=p.next_rollout_ordinal OR j.updated_at_ordinal>=p.next_rollout_ordinal)))
  AND NOT EXISTS (SELECT 1 FROM thread_history_projection_state s WHERE s.thread_id<>'%[1]s'
  AND (EXISTS (SELECT 1 FROM thread_turns a WHERE a.thread_id=s.thread_id AND a.turn_id='%[2]s')
  OR EXISTS (SELECT 1 FROM thread_items b WHERE b.thread_id=s.thread_id AND b.turn_id='%[2]s')))
@@ -124,6 +139,7 @@ func projectionRows(ctx context.Context, home string, t thread, tr turn, opening
 	var rows []entry
 	size := 0
 	seen := map[string]bool{}
+	var previousOrdinal string
 	ok := readProjection(filepath.Join(home, "thread_history_1.sqlite"), sql, func(cols []string) bool {
 		if len(cols) != 5 || ctx.Err() != nil {
 			return false
@@ -143,17 +159,26 @@ func projectionRows(ctx context.Context, home string, t thread, tr turn, opening
 		if json.Unmarshal([]byte(cols[0]), &e.Item) != nil || e.Item.ID == "" || e.Item.ID != cols[3] {
 			return false
 		}
-		if seen[e.Item.ID] {
+		// A cursor contains only the ordinal, so tied rows cannot be paged safely.
+		if seen[e.Item.ID] || previousOrdinal == cols[4] {
 			return false
 		}
+		previousOrdinal = cols[4]
 		seen[e.Item.ID] = true
-		switch e.Item.Type {
-		case "userMessage", "agentMessage", "reasoning", "commandExecution", "contextCompaction", "fileChange", "collabAgentToolCall", "webSearch", "imageView", "functionCallOutput":
-		default:
+		if e.Item.Type == "subAgentActivity" && !validSubAgentActivity(cols[0]) {
 			return false
 		}
-		if page != nil && !page.appendItem(e, cols[0], cols[4]) {
-			return false
+		if page != nil {
+			// Desktop preserves the entire item. Mobile has a narrower decoder.
+			if !page.appendItem(e, cols[0], cols[4]) {
+				return false
+			}
+		} else {
+			switch e.Item.Type {
+			case "userMessage", "agentMessage", "reasoning", "commandExecution", "contextCompaction", "fileChange", "collabAgentToolCall", "subAgentActivity", "webSearch", "imageView", "functionCallOutput":
+			default:
+				return false
+			}
 		}
 		rows = append(rows, e)
 		return true

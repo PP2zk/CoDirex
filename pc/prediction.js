@@ -1,12 +1,8 @@
-async function desktopSuggestion([id, turn, probe]) {
+async function desktopSuggestion([id, turn, probe], runtime, report) {
     if (location.origin !== "app://-" || window !== window.top) return "";
     // Resolve modules before reading the scope so a React commit during import
     // cannot invalidate a disk lookup at startup.
-    let load;
-    try {
-        const entry = Array.from(document.scripts).find(s => s.src === "app://-/assets/348410.05d7693a3f.js");
-        if (entry) load = (await import(entry.src)).__webpack_require__;
-    } catch {}
+    const load = await runtime();
     const root = document.getElementById("root");
     if (!root) return "";
     const key = Object.keys(root).find(k => k.startsWith("__reactContainer$"));
@@ -66,6 +62,7 @@ async function desktopSuggestion([id, turn, probe]) {
         const query = load("Kqqw").p(account,user,target);
         const value = app.queryClient.getQueryData(query);
         const state = app.queryClient.getQueryState(query);
+        report("ready");
         const suggestion = state?.isInvalidated ? "" : text(value);
         if (!probe && suggestion) return JSON.stringify({text:suggestion});
         // Only the authenticated query can confirm that Desktop accepted a sample.
@@ -74,5 +71,5 @@ async function desktopSuggestion([id, turn, probe]) {
             !reader.get(load("RxZZ").y,load("B4HU").W().enabled))) return "";
         return JSON.stringify({owner:JSON.stringify([account,user]),text:suggestion,
             responseId:suggestion ? value.responseId : undefined});
-    } catch { return ""; }
+    } catch { report("prediction-api"); return ""; }
 }

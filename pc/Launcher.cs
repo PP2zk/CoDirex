@@ -75,6 +75,8 @@ internal static class Launcher {
 
     [STAThread]
     static int Main(string[] args) {
+        if (args.Length == 1 && args[0] == "-EnhancementTray") return EnhancementTray.Run(false);
+        if (args.Length == 1 && args[0] == "-TrayDemo") return EnhancementTray.Run(true);
         if (args.Length == 1 && args[0] == "-PairPhone") return PairWindow.Run();
         try {
             string mode = null, address = null, port = null;

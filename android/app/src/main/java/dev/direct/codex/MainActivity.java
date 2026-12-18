@@ -289,6 +289,7 @@ public final class MainActivity extends Ui {
         releaseMessage();
         hideKeyboard();
         main.removeCallbacks(tick);
+        if (current instanceof Threads recent) recent.stopExpiry();
         if (current instanceof PagedScreen page) page.unsubscribe();
         if (current instanceof Chat chat) { chat.access.close(); chat.questions.close(); }
         if (current instanceof Usage usage) usage.panel.close();
@@ -296,10 +297,7 @@ public final class MainActivity extends Ui {
         root.removeAllViews();
         flex(root,current.body);
         // ListView detaches its adapter observer while the chat covers the list.
-        if (next instanceof Threads recent && recent.readsChanged) {
-            recent.list.invalidateViews();
-            recent.readsChanged=false;
-        }
+        if (next instanceof Threads recent) recent.list.invalidateViews();
         if (foreground) current.refresh();
     }
 
@@ -337,13 +335,22 @@ public final class MainActivity extends Ui {
             && (Build.VERSION.SDK_INT<33 || checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)==0))
             Alerts.configure(this,true);
     }
+    private final android.content.SharedPreferences.OnSharedPreferenceChangeListener completionChanges=(store,key)->{
+        if (current instanceof Threads recent && key!=null && key.startsWith(recent.hostKey+"/")) {
+            recent.list.removeCallbacks(recent.redrawDots);
+            recent.list.postOnAnimation(recent.redrawDots);
+        }
+    };
     @Override protected void onResume() {
+        Alerts.latest(this).registerOnSharedPreferenceChangeListener(completionChanges);
         super.onResume();
         resumed=true;
         if (current instanceof Connect setup) setup.refreshAlerts();
+        if (current instanceof Threads recent) recent.list.invalidateViews();
         if (current instanceof Chat chat) chat.list.invalidate();
     }
     @Override protected void onPause() {
+        Alerts.latest(this).unregisterOnSharedPreferenceChangeListener(completionChanges);
         resumed=false;
         super.onPause();
     }
@@ -358,6 +365,7 @@ public final class MainActivity extends Ui {
         if (current instanceof Usage usage) usage.panel.close();
         foreground=false;
         if (current instanceof Chat chat) { chat.access.close(); chat.questions.connected(false); }
+        if (current instanceof Threads recent) recent.stopExpiry();
         if (current instanceof PagedScreen page) page.unsubscribe();
         main.removeCallbacks(tick);
         super.onStop();
@@ -1195,9 +1203,20 @@ public final class MainActivity extends Ui {
         final TextView state;
         String query="", next="";
         boolean resetPosition;
-        boolean reset=true, paged, readsChanged;
+        boolean reset=true, paged;
+        long clockOffset=System.currentTimeMillis()-SystemClock.elapsedRealtime();
+        long nextExpiry=Long.MAX_VALUE;
+        final Runnable expire=()->{
+            nextExpiry=Long.MAX_VALUE;
+            if (current==this && foreground) list.invalidateViews();
+        };
+        void stopExpiry() {
+            main.removeCallbacks(expire);
+            nextExpiry=Long.MAX_VALUE;
+        }
         long sessionRevision;
         final String hostKey=Alerts.key(pc);
+        final Runnable redrawDots=()->{ if (current==this && foreground) list.invalidateViews(); };
         final Rows rows = new Rows() {
             public View getView(int i, View old, ViewGroup parent) {
                 JSONObject item = getItem(i);
@@ -1215,12 +1234,14 @@ public final class MainActivity extends Ui {
                 gap(row,8);
                 long time=item.optLong("updatedAt")*1000L;
                 if (time>0) row.addView(single(age(time),12,MUTED,false));
-                String completed=item.optString("completion");
-                boolean viewed=item.optBoolean("unreadFromStart")
-                    ? item.optString("revision").equals(getSharedPreferences("viewed.v1",MODE_PRIVATE)
-                        .getString("receipt/"+hostKey+"/"+item.optString("id"),null))
-                    : Alerts.viewed(MainActivity.this,hostKey,item.optString("id"),completed);
-                if (!completed.isEmpty() && !viewed) {
+                long elapsed=SystemClock.elapsedRealtime();
+                long remaining=Alerts.unreadMillis(MainActivity.this,hostKey,item,clockOffset+elapsed);
+                if (remaining>0) {
+                    if (current==Threads.this && foreground && elapsed+remaining<nextExpiry) {
+                        main.removeCallbacks(expire);
+                        nextExpiry=elapsed+remaining;
+                        main.postDelayed(expire,remaining);
+                    }
                     gap(row,8);
                     View dot=add(row,new View(MainActivity.this),dp(9),dp(9),0);
                     dot.setBackground(shape(0xff2382fa,5,0));
@@ -1322,6 +1343,8 @@ public final class MainActivity extends Ui {
                 pull.finish();
                 if (reset) { later(100); return; }
                 state.setText("Connected  ·  "+host.displayName());
+                long serverTime=reply.optLong("serverTime");
+                if (serverTime>0) clockOffset=serverTime*1000L-SystemClock.elapsedRealtime();
                 long revision=reply.optLong("sessionRevision");
                 if(!older && sessionRevision!=revision) paged=false;
                 if(!older) sessionRevision=revision;
@@ -1330,7 +1353,10 @@ public final class MainActivity extends Ui {
                 if (older) for (JSONObject o:rows.data) merged.put(o.optString("id"),o);
                 if (data!=null) for (int i=0;i<data.length();i++) {
                     JSONObject o=data.optJSONObject(i);
-                    if (o!=null) merged.put(o.optString("id"),o);
+                    if (o!=null) {
+                        Alerts.observe(MainActivity.this,hostKey,o);
+                        merged.put(o.optString("id"),o);
+                    }
                 }
                 boolean toTop=resetPosition;
                 resetPosition=false;
@@ -2050,14 +2076,10 @@ public final class MainActivity extends Ui {
             String rev=receipt, target=head;
             if (!target.equals(marked)) {
                 marked=target;
-                Alerts.markViewed(MainActivity.this,pc,id,target);
-                threads.readsChanged=true;
+                if (drawnReplies.add(target)) Alerts.replySeen(MainActivity.this,pc,id,target);
             }
             if (rev.isEmpty() || rev.equals(attempted)) return;
             attempted=rev;
-            getSharedPreferences("viewed.v1",MODE_PRIVATE).edit()
-                .putString("receipt/"+Alerts.key(pc)+"/"+id,rev).apply();
-            threads.readsChanged=true;
             Pc host=pc;
             network.execute(()->{
                 try {
@@ -3183,6 +3205,7 @@ public final class MainActivity extends Ui {
         }
 
         void merge(JSONObject reply, boolean older, boolean editChanged) {
+            if (reply.has("completion")) Alerts.observe(MainActivity.this,Alerts.key(pc),reply);
             JSONArray page=reply.optJSONArray("messages");
             if (page == null) return;
             int from=list.getFirstVisiblePosition();

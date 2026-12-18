@@ -209,6 +209,63 @@ func (p *desktopItemPage) boundary() string {
  WHERE a.thread_id=i.thread_id AND a.turn_id=i.turn_id AND a.rollout_ordinal=%d)`, op, p.anchor, p.anchor)
 }
 
+type projectedJSON = map[string]json.RawMessage
+
+func fillNulls(item projectedJSON, names ...string) {
+	for _, name := range names {
+		if _, ok := item[name]; !ok {
+			item[name] = json.RawMessage("null")
+		}
+	}
+}
+
+// Only plain text without metadata can be fetched separately by item ID.
+// Even one annotated block or attachment must keep the entire result inline.
+func deferMCPText(result projectedJSON) bool {
+	if len(result) != 3 || string(result["structuredContent"]) != "null" || string(result["_meta"]) != "null" {
+		return false
+	}
+	var blocks []projectedJSON
+	if json.Unmarshal(result["content"], &blocks) != nil {
+		return false
+	}
+	nonempty := false
+	for _, block := range blocks {
+		var text *string
+		if len(block) != 2 || string(block["type"]) != `"text"` || json.Unmarshal(block["text"], &text) != nil || text == nil {
+			return false
+		}
+		nonempty = nonempty || *text != ""
+	}
+	return nonempty
+}
+
+func projectMCP(item projectedJSON, row object, deferOutput bool) bool {
+	fillNulls(item, "environmentId", "appContext", "mcpAppUi", "pluginId", "readOnlyHint", "result", "error", "durationMs")
+	if string(item["mcpAppResourceUri"]) == "null" {
+		delete(item, "mcpAppResourceUri")
+	}
+	if string(item["result"]) == "null" {
+		return true
+	}
+	var result projectedJSON
+	if json.Unmarshal(item["result"], &result) != nil || result["content"] == nil {
+		return false
+	}
+	fillNulls(result, "structuredContent", "_meta")
+	if deferOutput && string(item["error"]) == "null" && item["mcpAppResourceUri"] == nil &&
+		string(item["mcpAppUi"]) == "null" && deferMCPText(result) {
+		result["content"] = json.RawMessage("[]")
+		row["outputDeferred"] = true
+	}
+	raw, err := json.Marshal(result)
+	if err != nil {
+		return false
+	}
+	item["result"] = raw
+	return true
+}
+
 // Preserve the full native item (including fields the phone never displays).
 func (p *desktopItemPage) appendItem(e entry, raw, ordinal string) bool {
 	if len(p.data) == p.Limit {
@@ -240,7 +297,35 @@ func (p *desktopItemPage) appendItem(e entry, raw, ordinal string) bool {
 			item["aggregatedOutput"] = json.RawMessage("null")
 			row["outputDeferred"] = true
 		}
-	case "userMessage", "agentMessage", "reasoning", "contextCompaction", "fileChange", "collabAgentToolCall", "webSearch":
+	case "mcpToolCall":
+		if !projectMCP(item, row, p.DeferOutput.McpToolCall && e.Item.Status == "completed") {
+			return false
+		}
+	case "dynamicToolCall":
+		fillNulls(item, "namespace", "contentItems", "success", "durationMs")
+	case "functionCallOutput":
+		fillNulls(item, "namespace")
+	case "imageGeneration":
+		fillNulls(item, "revisedPrompt", "transparentBackground", "failure", "generationId")
+		// Transitional rollouts can contain a file ID and an empty legacy result.
+		if file := item["fileId"]; len(file) > 0 && file[0] == '"' {
+			delete(item, "result")
+		} else if result := item["result"]; len(result) > 0 && result[0] == '"' {
+			delete(item, "fileId")
+		} else {
+			return false
+		}
+		if string(item["savedPath"]) == "null" {
+			delete(item, "savedPath")
+		}
+		if string(item["imageMetadata"]) == "{}" {
+			delete(item, "imageMetadata")
+		}
+		if string(item["inputImages"]) == "[]" {
+			delete(item, "inputImages")
+		}
+	case "userMessage", "agentMessage", "reasoning", "contextCompaction", "fileChange", "collabAgentToolCall", "subAgentActivity", "webSearch",
+		"hookPrompt", "plan", "imageView", "sleep", "enteredReviewMode", "exitedReviewMode":
 	default:
 		return false
 	}

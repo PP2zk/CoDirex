@@ -31,10 +31,11 @@ func (f *notificationFixture) Write(line []byte) (int, error) {
 	var q struct {
 		ID, Method string
 		Params     struct {
-			IncludedThreadIDs                  []string
-			CurrentAccountOnly, UseStateDbOnly bool
-			Limit                              int
-			ModelProviders                     []string
+			IncludedThreadIDs            []string
+			CurrentAccountOnly, Archived *bool
+			UseStateDbOnly               bool
+			Limit                        int
+			ModelProviders               []string
 		}
 	}
 	if err := json.Unmarshal(line, &q); err != nil {
@@ -56,7 +57,7 @@ func (f *notificationFixture) Write(line []byte) (int, error) {
 	case "thread/list":
 		if f.outsideRecent {
 			p := q.Params
-			if !p.CurrentAccountOnly || !p.UseStateDbOnly || p.Limit != 1 || p.ModelProviders == nil || len(p.IncludedThreadIDs) != 1 || p.IncludedThreadIDs[0] != fixtureThread {
+			if p.CurrentAccountOnly != nil || p.Archived == nil || *p.Archived || !p.UseStateDbOnly || p.Limit != 1 || p.ModelProviders == nil || len(p.IncludedThreadIDs) != 1 || p.IncludedThreadIDs[0] != fixtureThread {
 				result["data"] = []object{}
 				break
 			}
@@ -231,7 +232,7 @@ func TestNotificationDirectQueue(t *testing.T) {
 		raw, _ := json.Marshal(object{"method": "turn/completed", "params": object{"threadId": id, "turn": object{"id": turn, "status": status, "completedAt": at}}})
 		f.b.observe(raw)
 	}
-	send("not-in-account", "other", "completed", baseline.NotifySince)
+	send("archived-thread", "other", "completed", baseline.NotifySince)
 	send(fixtureThread, "failed", "failed", baseline.NotifySince)
 	send(fixtureThread, "old", "completed", baseline.NotifySince-1)
 	send(fixtureThread, "first", "completed", baseline.NotifySince)
@@ -298,7 +299,16 @@ func TestNotificationSocketPhoneReadScope(t *testing.T) {
 	}
 	page, err := a.list(ctx, request{})
 	if err != nil || page["data"].([]object)[0]["completion"] != nil {
-		t.Fatal("blue dot survived desktop read")
+		t.Fatal("legacy list ignored desktop read")
+	}
+	for _, body := range []string{`{}`, `{"search":"socket","cursor":"older"}`} {
+		r := httptest.NewRequest("POST", "/threads", strings.NewReader(body))
+		r.Header.Set("Authorization", "Bearer phone")
+		r.Header.Set("X-CoDirex-Phone-Reads", "1")
+		status, page := a.route(r)
+		if status != 200 || len(page["data"].([]object)) != 1 || page["data"].([]object)[0]["completion"] != "done" {
+			t.Fatal("desktop read suppressed phone dot", status, page)
+		}
 	}
 	c.CloseNow()
 	if read(connect(cutoff), "done") != cutoff {

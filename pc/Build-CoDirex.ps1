@@ -29,7 +29,7 @@ try {
         '/resource:Network.ps1,Network', '/nologo', '/target:winexe', '/optimize+')
     & $compiler @common '/resource:Settings.xaml,Settings' /win32icon:CoDirex-Settings.ico "/out:$dist\CoDirexSettings.exe" Desktop.cs SettingsWindow.cs
     if ($LASTEXITCODE) { throw 'Could not compile CoDirex Settings.' }
-    & $compiler @common '/resource:Start-CoDirex.ps1,Startup' '/resource:Install-CoDirex.ps1,Install' /win32icon:CoDirex.ico "/out:$dist\CoDirexLauncher.exe" Desktop.cs Launcher.cs PairWindow.cs
+    & $compiler @common '/resource:Start-CoDirex.ps1,Startup' '/resource:Install-CoDirex.ps1,Install' /win32icon:CoDirex.ico "/out:$dist\CoDirexLauncher.exe" Desktop.cs Launcher.cs PairWindow.cs EnhancementTray.cs
     if ($LASTEXITCODE) { throw 'Could not compile the Start menu launcher.' }
     Copy-Item -LiteralPath CoDirex.ico,CoDirex-Settings.ico -Destination $dist
     $scripts = @(Get-ChildItem -LiteralPath $dist -File -Recurse -Force | Where-Object Extension -in '.cmd','.ps1')

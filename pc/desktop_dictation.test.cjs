@@ -3,7 +3,7 @@ const fs=require("node:fs");
 const assert=require("node:assert/strict");
 const test=require("node:test");
 const vm=require("node:vm");
-const source=fs.readFileSync(__dirname+"/desktop_dictation.js","utf8");
+const source = require("./renderer-fixture.cjs")("desktop_dictation");
 const cases=[
     [{status:0,responseStatus:401},"auth"], [{status:403},"denied"],
     [{status:429},"limit"], [{status:503},"service"],
@@ -13,7 +13,8 @@ const cases=[
 ];
 for(const [reply,expected] of cases) test(JSON.stringify(reply),async()=>{
     let calls=0;
-    const mock=()=>({$:async(blob,opts)=>{
+    const mock=id=>({$:async(blob,opts)=>{
+        assert.equal(id,expected==="ok" ? "moved" : "Slyv");
         calls++;
         assert.equal(opts.durationMs,1000);
         assert.equal(blob.size,32044);
@@ -21,6 +22,7 @@ for(const [reply,expected] of cases) test(JSON.stringify(reply),async()=>{
         throw Object.assign(Error("private details"),reply);
     }});
     mock.m={Slyv:"durationMs",mpID:'"/transcribe"'};
+    if (expected==="ok") mock.m={moved:"durationMs completedParts audio/wav", endpoint:'"/transcribe" Transcription cancelled'};
     const window={};
     window.top=window;
     const run=vm.runInNewContext("("+source.replace("await import(entry.src)","({__webpack_require__:mock})")+")",{

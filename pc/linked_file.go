@@ -278,10 +278,9 @@ func (a api) serveFile(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	q := request{ID: v.Get("thread"), ItemID: v.Get("item"), TurnID: v.Get("turn")}
 	var page threadPage
-	err = a.call(ctx, "thread/list", object{
-		"includedThreadIds": []string{q.ID}, "currentAccountOnly": true,
-		"useStateDbOnly": true, "limit": 1, "modelProviders": []string{},
-	}, &page)
+	params := recentThreadParams(1)
+	params["includedThreadIds"] = []string{q.ID}
+	err = a.call(ctx, "thread/list", params, &page)
 	if err != nil {
 		fileError(w, err)
 		return

@@ -2,7 +2,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const vm = require("node:vm");
-const source = fs.readFileSync(__dirname+"/efforts.js","utf8");
+const source = require("./renderer-fixture.cjs")("efforts");
 const levels = ["none","minimal","low","medium","high","xhigh","max","ultra","persistent"];
 
 test("catalog controls restored and new composers without changing account preferences", async () => {
@@ -42,4 +42,20 @@ test("catalog controls restored and new composers without changing account prefe
     }
     assert.equal(prefs.has("max"),false);
     assert.equal(existing.read(),existing.read());
+});
+
+test("renumbered picker modules reuse the native cached implementations",async()=>{
+    const labels=Object.fromEntries(levels.map(id=>[id,{id}]));
+    const modules={newLabels:{$:()=>labels},newVisibility:{p:{resolve(){}}},dl1g:{n:levels}};
+    const load=Object.assign(id=>modules[id],{c:modules,m:{
+        newLabels:"composer.mode.local.reasoning.low.label {$:function(",
+        newVisibility:"reasoningEffortVisibility?.enabled"
+    }});
+    const window={};
+    window.top=window;
+    const document={getElementById:()=>null,scripts:[{type:"module",src:"app://-/assets/99999.abcdef.js"}]};
+    const run=vm.runInNewContext("("+source.replace("import(entry.src)","({__webpack_require__:globalThis.load})")+")",
+        {window,document,location:{origin:"app://-"},load,Set,Map});
+    assert.equal(await run(),"ready");
+    assert.equal(labels.xhigh.defaultMessage,"Extra High");
 });

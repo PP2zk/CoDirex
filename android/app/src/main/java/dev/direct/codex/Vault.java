@@ -103,7 +103,7 @@ final class Vault {
         write(hosts);
         String key=Alerts.key(rejected);
         engines().edit().remove(key).apply();
-        for (SharedPreferences store:Arrays.asList(app.getSharedPreferences("viewed.v1",Context.MODE_PRIVATE),Alerts.prefs(app))) {
+        for (SharedPreferences store:Arrays.asList(app.getSharedPreferences("viewed.v1",Context.MODE_PRIVATE),Alerts.latest(app),Alerts.prefs(app))) {
             SharedPreferences.Editor edits=store.edit();
             for (String name:store.getAll().keySet())
                 if (Arrays.asList(name.split("/")).contains(key)) edits.remove(name);

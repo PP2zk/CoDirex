@@ -238,6 +238,7 @@ func startPipedDesktop(cmd *exec.Cmd) (result *desktopPipe, err error) {
 }
 
 type desktopPipe struct {
+	health  rendererHealth
 	warm    warmSession
 	reader  io.ReadCloser
 	writer  io.WriteCloser

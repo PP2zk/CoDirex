@@ -57,7 +57,13 @@ func (d *desktopPipe) runComposerTask(c net.Conn, id string, task composerTask) 
 	}
 	data, _ := json.Marshal([]any{id, task})
 	for _, target := range targets {
-		value := d.windowValue(ctx, target, composerJS, data, true)
+		feature := "Chat titles"
+		if task.PermissionPreference {
+			feature = "Computer defaults"
+		} else if task.Refresh {
+			feature = "Composer refresh"
+		}
+		value := d.windowValue(ctx, target, composerJS, data, feature)
 		if value == "\x00unavailable" || task.PermissionPreference && value == "" {
 			continue
 		}

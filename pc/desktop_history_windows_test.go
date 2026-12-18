@@ -101,3 +101,94 @@ func TestDesktopOutputDeferral(t *testing.T) {
 		}
 	}
 }
+
+func TestSubAgentActivityPage(t *testing.T) {
+	for _, kind := range []string{"started", "interacted", "interrupted", "completed", "unknown"} {
+		raw := `{"type":"subAgentActivity","model":null,"reasoningEffort":null,"id":"event","kind":"` + kind + `","agentThreadId":"child","agentPath":"/root/child"}`
+		if validSubAgentActivity(raw) != (kind != "unknown") {
+			t.Fatal(kind)
+		}
+		if kind == "unknown" {
+			continue
+		}
+		p := desktopItemPage{Limit: 1}
+		e := entry{TurnID: "turn", StartedAtMs: 1, CompletedAtMs: 2}
+		if json.Unmarshal([]byte(raw), &e.Item) != nil || !p.appendItem(e, raw, "3") {
+			t.Fatal(kind)
+		}
+		got := p.data[0]["item"].(map[string]json.RawMessage)
+		var expected map[string]json.RawMessage
+		json.Unmarshal([]byte(raw), &expected)
+		for k, v := range expected {
+			if !bytes.Equal(got[k], v) {
+				t.Fatal(kind, k)
+			}
+		}
+		if string(got["startedAtMs"]) != "1" || string(got["completedAtMs"]) != "2" {
+			t.Fatal("timestamps")
+		}
+	}
+	if validSubAgentActivity(`{"kind":"started","agentThreadId":"child"}`) {
+		t.Fatal("missing path")
+	}
+}
+
+// Expectations from thread/items/list with CLI 0.179.0-alpha.5.1.
+func TestDesktopMCPDeferral(t *testing.T) {
+	const plain = `{"content":[{"type":"text","text":"ok"}]}`
+	for _, tc := range []struct {
+		result, extra     string
+		deferOutput, want bool
+	}{
+		{plain, "", true, true},
+		{plain, "", false, false},
+		{plain, `,"mcpAppResourceUri":"ui://demo"`, true, false},
+		{plain, `,"error":{"message":"failed"}`, true, false},
+		{`{"content":[{"type":"text","text":""}]}`, "", true, false},
+		{`{"content":[{"type":"text","text":"ok"},{"type":"image","data":"AA=="}]}`, "", true, false},
+		{`{"content":[{"type":"text","text":"ok","annotations":{}}]}`, "", true, false},
+		{`{"content":[{"type":"text","text":"ok"}],"_meta":{}}`, "", true, false},
+		{`{"content":[{"type":"text","text":"ok"}],"structuredContent":{}}`, "", true, false},
+	} {
+		raw := `{"type":"mcpToolCall","id":"call","tool":"test","server":"s","arguments":{},"status":"completed","result":` + tc.result + tc.extra + `}`
+		var e entry
+		p := desktopItemPage{Limit: 1}
+		p.DeferOutput.McpToolCall = tc.deferOutput
+		if json.Unmarshal([]byte(raw), &e.Item) != nil || !p.appendItem(e, raw, "1") {
+			t.Fatal(tc)
+		}
+		row := p.data[0]
+		if (row["outputDeferred"] == true) != tc.want {
+			t.Fatal(tc)
+		}
+		var result, expected projectedJSON
+		json.Unmarshal(row["item"].(projectedJSON)["result"], &result)
+		json.Unmarshal([]byte(tc.result), &expected)
+		if tc.want {
+			expected["content"] = json.RawMessage("[]")
+		}
+		for k, v := range expected {
+			if !bytes.Equal(result[k], v) {
+				t.Fatal(tc, k)
+			}
+		}
+	}
+}
+
+func TestDesktopGeneratedImage(t *testing.T) {
+	for _, body := range []string{`,"fileId":"file","result":""`, `,"result":"AA=="`, ""} {
+		raw := `{"type":"imageGeneration","id":"image","status":"completed"` + body + `}`
+		var e entry
+		p := desktopItemPage{Limit: 1}
+		if json.Unmarshal([]byte(raw), &e.Item) != nil || p.appendItem(e, raw, "1") != (body != "") {
+			t.Fatal(body)
+		}
+		if body == "" {
+			continue
+		}
+		item := p.data[0]["item"].(projectedJSON)
+		if string(item["failure"]) != "null" || (string(item["fileId"]) != `"file"` && string(item["result"]) != `"AA=="`) || (item["fileId"] != nil && item["result"] != nil) {
+			t.Fatal(body)
+		}
+	}
+}

@@ -100,7 +100,7 @@ test("watched background turn shares Desktop pending, completion and failure sta
         FkWE:{f:()=>({items,status:"in_progress"})},NQNw:{c:item=>({grouping:"groupable",item})}};
     const mock=Object.assign(k=>modules[k],{m:modules});
     const window={};window.top=window;
-    const run=vm.runInNewContext("("+source.replace("await import(entry.src)","await Promise.resolve({__webpack_require__:mock})")+")",
+    const run=vm.runInNewContext("("+require("./renderer-fixture.cjs")("activity").replace("await import(entry.src)","await Promise.resolve({__webpack_require__:mock})")+")",
         {window,mock,Map,location:{origin:"app://-"},document:{getElementById:()=>root,documentElement:{lang:"en"},
             scripts:[{src:"app://-/assets/348410.05d7693a3f.js"}]}});
     const hint={Key:"a",Turn:turn,Context:"Checking",Tool:"git status"};

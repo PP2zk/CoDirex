@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -45,6 +46,11 @@ func (f *voiceFixture) Write(data []byte) (int, error) {
 	return len(data), nil
 }
 func TestDesktopDictation(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("LOCALAPPDATA", home)
+	if err := os.Mkdir(filepath.Join(home, "CoDirex"), 0700); err != nil {
+		t.Fatal(err)
+	}
 	pipe := fmt.Sprintf("\\\\.\\pipe\\CoDirex-speech-%d-%d", os.Getpid(), time.Now().UnixNano())
 	ln, err := winio.ListenPipe(pipe, nil)
 	if err != nil {
@@ -58,10 +64,10 @@ func TestDesktopDictation(t *testing.T) {
 	defer cancel()
 	s := &service{questionPipe: pipe}
 	for _, tc := range []struct{ reply, want string }{
-		{`{"result":{"value":{"text":"draft only"}}}`, "draft only"},
-		{`{"result":{"value":{"failure":"network"}}}`, "Network error between your computer and ChatGPT."},
-		{`{"result":{"value":{"failure":"empty"}}}`, "No speech recognized. Try recording again."},
-		{`{"result":{"value":{"failure":"auth"}}}`, "Sign in to ChatGPT on your computer."},
+		{`{"result":{"value":{"value":{"text":"draft only"}}}}`, "draft only"},
+		{`{"result":{"value":{"value":{"failure":"network"}}}}`, "Network error between your computer and ChatGPT."},
+		{`{"result":{"value":{"value":{"failure":"empty"}}}}`, "No speech recognized. Try recording again."},
+		{`{"result":{"value":{"value":{"failure":"auth"}}}}`, "Sign in to ChatGPT on your computer."},
 		{`{"exceptionDetails":{"text":"private details"},"result":{}}`, "ChatGPT transcription failed unexpectedly."},
 	} {
 		go func() {
@@ -94,5 +100,9 @@ func TestDesktopDictation(t *testing.T) {
 		if got := <-done; got != tc.want {
 			t.Fatal(got)
 		}
+	}
+	log, err := os.ReadFile(filepath.Join(home, "CoDirex", "enhancements.log"))
+	if err != nil || !strings.Contains(string(log), "Dictation - evaluation") || strings.Contains(string(log), "private details") {
+		t.Fatal("missing or unsafe renderer diagnostic", err)
 	}
 }

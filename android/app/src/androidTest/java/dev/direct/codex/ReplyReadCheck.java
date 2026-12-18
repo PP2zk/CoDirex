@@ -23,6 +23,29 @@ final class ReplyReadCheck {
     private static void check(boolean ok,String msg) {
         if (!ok) throw new AssertionError(msg);
     }
+    private static void checkDot(Instrumentation test, MainActivity ui,String turn,boolean expected) throws Exception {
+        FutureTask<Void> render=new FutureTask<>(()->{
+            var ctor=Class.forName(MainActivity.class.getName()+"$Threads").getDeclaredConstructor(MainActivity.class);
+            ctor.setAccessible(true);
+            Object screen=ctor.newInstance(ui);
+            BaseAdapter rows=(BaseAdapter)field(screen,"rows").get(screen);
+            long now=System.currentTimeMillis()/1000;
+            JSONObject item=new JSONObject().put("id","chat").put("title","Fixture");
+            if (!turn.isEmpty()) item.put("completion",turn)
+                .put("completedAt",now-(turn.equals("old")?86401:turn.equals("one")?3600:1800));
+            else item.put("status","active");
+            Alerts.observe(ui,Alerts.key((Pc)field(ui,"pc").get(ui)),item);
+            ((List<JSONObject>)field(rows,"data").get(rows)).add(item);
+            var row=rows.getView(0,null,new ListView(ui));
+            ArrayList<android.view.View> hits=new ArrayList<>();
+            row.findViewsWithText(hits,"Unread reply",android.view.View.FIND_VIEWS_WITH_CONTENT_DESCRIPTION);
+            check(hits.size()==(expected?1:0),"phone unread dot for "+turn);
+            return null;
+        });
+        test.runOnMainSync(render);
+        render.get();
+    }
+
     private static int queuePanels() {
         ArrayList<android.view.View> titles=new ArrayList<>();
         for(android.view.View root:android.view.inspector.WindowInspector.getGlobalWindowViews())
@@ -320,7 +343,29 @@ final class ReplyReadCheck {
         NotificationManager manager=ui.getSystemService(NotificationManager.class);
         String channel=Alerts.channels(ui);
         JSONObject completed=new JSONObject().put("title","Fixture thread");
+        JSONObject sample=new JSONObject().put("id","chat").put("completion","two").put("completedAt",100000L);
+        Alerts.latest(ui).edit().remove(key).remove("at/"+key).remove("read/"+key).remove("pending/"+key).apply();
+        JSONObject earlierTurn=new JSONObject().put("id","chat").put("completedAt",99999L)
+            .put("completion","00000000-0001-7000-8000-000000000000");
+        JSONObject second=new JSONObject(earlierTurn.toString()).put("completion","00000000-0002-7000-8000-000000000000");
+        test.runOnMainSync(()->{
+            Alerts.observe(ui,host,earlierTurn);
+            Alerts.replySeen(ui,pc,"chat",second.optString("completion"));
+            Alerts.observe(ui,host,second);
+            Alerts.observe(ui,host,earlierTurn);
+        });
+        check(!Alerts.latest(ui).contains("pending/"+key) && second.optString("completion").equals(Alerts.latest(ui).getString(key,null))
+            && Alerts.unreadMillis(ui,host,second,100000000L)==0,"same-second completion already seen before snapshot");
+        test.runOnMainSync(()->Alerts.observe(ui,host,sample));
+        check(Alerts.canNotify(ui,host,sample,103599999L),"catch up just before one hour");
+        check(!Alerts.canNotify(ui,host,sample,103600000L),"skip catch-up at one hour");
+        check(!Alerts.canNotify(ui,host,sample,128800000L)
+            && Alerts.unreadMillis(ui,host,sample,128800000L)==16*3600000L,"overnight dot without catch-up");
         Notification notification=Alerts.completionNotification(ui,channel,host,"chat",key,completed);
+        check(notification.getTimeoutAfter()==0,"delivered notification has no timeout");
+        check(Alerts.unreadMillis(ui,host,sample,186399999L)==1,"unread before cutoff");
+        check(Alerts.unreadMillis(ui,host,sample,186400000L)==0,"expired at 24h");
+        check(Alerts.unreadMillis(ui,host,sample,300000000L)==0,"no stale catch-up");
         check("Fixture thread".equals(notification.extras.getString(Notification.EXTRA_TEXT)),"completion title");
         var defaults=ui.getSharedPreferences("notification.defaults",Activity.MODE_PRIVATE);
         boolean showTitle=defaults.getBoolean("showTitle",false);
@@ -371,6 +416,8 @@ final class ReplyReadCheck {
             settle(test);
             check(Alerts.notificationRead(ui,host,"chat","zero"),"first visible completion");
             check(!Alerts.notificationRead(ui,host,"chat","one") && posted(manager),"partial reply must stay unread");
+            checkDot(test,ui,"one",true);
+            checkDot(test,ui,"",true);
             Field resumed=field(ui,"resumed");
             resumed.setBoolean(ui,false);
             test.runOnMainSync(()->list.setSelectionFromTop(3,ui.dp(140)));
@@ -380,13 +427,24 @@ final class ReplyReadCheck {
             test.runOnMainSync(list::invalidate);
             settle(test);
             check(Alerts.notificationRead(ui,host,"chat","one") && !posted(manager),"visible completion during next turn");
-            check(!Alerts.viewed(ui,host,"chat","one") && !Alerts.notificationRead(ui,host,"chat","two"),"independent reads");
+            checkDot(test,ui,"one",false);
+            checkDot(test,ui,"two",true);
+            checkDot(test,ui,"old",true);
+            checkDot(test,ui,"one",true);
+            check(!Alerts.canNotify(ui,host,new JSONObject(sample.toString()).put("completion","old"),System.currentTimeMillis()),"late event");
+            Alerts.prefs(ui).edit().putString(host+"/chat","two").apply();
+            manager.notify("chat",2,notification);
+            manager.cancel("chat",2);
+            checkDot(test,ui,"two",true);
+            checkDot(test,ui,"",true);
+            check(!Alerts.notificationRead(ui,host,"chat","one") && !Alerts.notificationRead(ui,host,"chat","two"),"independent reads");
             Alerts.prefs(ui).edit().putString(host+"/chat","two").apply();
             manager.notify("chat",2,notification);
             settle(test);
             test.runOnMainSync(()->Alerts.replySeen(ui,pc,"chat","one"));
             settle(test);
             check(posted(manager),"older reply must not cancel newer notification");
+            checkDot(test,ui,"",true);
             // Send closes the inline editor before the network result, as does Cancel.
             test.setInTouchMode(true);
             Object chat=field(ui,"current").get(ui);
@@ -734,6 +792,7 @@ final class ReplyReadCheck {
             settle(test);
             followLatest(test,ui,chat,list);
         } finally {
+            Alerts.latest(ui).edit().remove(key).remove("at/"+key).remove("read/"+key).remove("pending/"+key).apply();
             manager.cancel("chat",2);
             Alerts.prefs(ui).edit().remove(host+"/chat").apply();
             ui.getSharedPreferences("viewed.v1",0).edit().remove("drawn/"+host+"/chat").apply();

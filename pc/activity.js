@@ -1,4 +1,4 @@
-function desktopActivities([id, turn, previous, mode, hint]) {
+function desktopActivities([id, turn, previous, mode, hint], runtime, report) {
     if (location.origin !== "app://-" || window !== window.top) return "";
     const root = document.getElementById("root");
     if (!root) return "";
@@ -94,16 +94,16 @@ function desktopActivities([id, turn, previous, mode, hint]) {
     // The offscreen renderer may no longer have a manager, history or projection.
     async function generate(scopes) {
         try {
-            const entry = Array.from(document.scripts).find(s => s.src === "app://-/assets/348410.05d7693a3f.js");
-            if (!entry) return snapshot();
-            const {__webpack_require__: load} = await import(entry.src);
+            const load = await runtime();
+            if (!load) return snapshot();
             if (router?.state?.navigation?.location || router?.state?.location?.pathname === "/local/"+id) return snapshot();
             const service = load("GaA7").appServices?.activityLabels;
-            if (!service?.generateActivityLabel) return snapshot();
+            if (typeof service?.generateActivityLabel !== "function") { report("activity-service"); return snapshot(); }
             const scope = [...scopes].find(s => s.token === load("OWtl").u);
             if (!scope) return snapshot();
             const client = scope.signalBindings.get(load("OMIV").M)?.get();
             if (!client?.getFeatureGate("1841011073", {disableExposureLog:true})?.value) return snapshot();
+            report("ready");
             let family;
             for (const [kind, bindings] of scope.familyBindings) {
                 if (kind.kind !== "signal-family") continue;
@@ -157,7 +157,7 @@ function desktopActivities([id, turn, previous, mode, hint]) {
                     tools:[hint.Tool],locale:document.documentElement.lang || navigator.language,cwd:hint.Cwd,
                     measurement:{threadId:id,turnId:turn,isRefinement:false}});
                 if (result?.summary && result?.past) caption={id:"local:"+key,summary:result.summary,past:result.past};
-            } finally {
+            } catch { report("service"); } finally {
                 requests.set(key,caption);
                 const latest = signal?.get();
                 if (latest?.get(key) === "pending") signal.set(new Map(latest).set(key,caption));
@@ -166,7 +166,7 @@ function desktopActivities([id, turn, previous, mode, hint]) {
             const rows = JSON.parse(snapshot() || "{}");
             rows[key] ??= {group:caption.id,summary:caption.summary,past:caption.past,cached:true};
             return JSON.stringify(rows);
-        } catch { return snapshot(); }
+        } catch { report("activity-api"); return snapshot(); }
     }
     const initial = snapshot();
     if (background && hint?.Turn === turn && hint.Key && hint.Tool) return generate(background);

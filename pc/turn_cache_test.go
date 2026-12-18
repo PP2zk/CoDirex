@@ -56,7 +56,8 @@ func TestIndependentHistory(t *testing.T) {
 	q := request{ID: "11111111-1111-4111-8111-111111111111"}
 	head := func() {
 		page, err := s.chatPage(ctx, q, true)
-		if err != nil || page["messages"].([]object)[0]["text"] != "latest" || page["opensWithUser"] != false {
+		if err != nil || page["messages"].([]object)[0]["text"] != "latest" || page["opensWithUser"] != false ||
+			page["completion"] != "head" || page["completedAt"] != int64(100) {
 			t.Fatal(err)
 		}
 	}

@@ -21,7 +21,7 @@ func openFeed(t *testing.T, s *service, id string, preview ...bool) *websocket.C
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	conn, _, err := websocket.Dial(ctx, "wss"+strings.TrimPrefix(server.URL, "https")+"/live",
-		&websocket.DialOptions{HTTPClient: server.Client(), HTTPHeader: http.Header{"Authorization": {"Bearer test"}}})
+		&websocket.DialOptions{HTTPClient: server.Client(), HTTPHeader: http.Header{"Authorization": {"Bearer test"}, "X-CoDirex-Phone-Reads": {"1"}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -69,8 +69,12 @@ func TestLiveFeed(t *testing.T) {
 	f := &notificationFixture{}
 	f.b = newBroker(f)
 	s := &service{rpc: f.b}
+	f.completed.Store(time.Now().Unix())
 	list := openFeed(t, s, "")
 	first := readFeed(t, list)["data"].([]any)[0].(object)
+	if first["completion"] != "done" {
+		t.Fatal("desktop read suppressed phone dot", first)
+	}
 	if _, present := first["cwd"]; present {
 		t.Fatal("cwd in live list")
 	}

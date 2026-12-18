@@ -62,53 +62,123 @@ public final class Alerts extends Service {
         prefs(c).edit().putBoolean("enabled",true).apply();
         c.startForegroundService(new Intent(c,Alerts.class));
     }
-    static boolean viewed(Context context,String host,String id,String turn) {
-        SharedPreferences store=context.getSharedPreferences("viewed.v1",MODE_PRIVATE);
-        String k=host+"/"+id;
-        return turn.equals(store.getString(k,null)) || Arrays.asList(store.getString("recent/"+k,"").split(",")).contains(turn);
+    // Only replies seen before their completion metadata need temporary storage.
+    private static LinkedHashSet<String> pending(SharedPreferences store,String k) {
+        LinkedHashSet<String> ids=new LinkedHashSet<>(Arrays.asList(store.getString("pending/"+k,"").split(",")));
+        ids.remove("");
+        return ids;
     }
-    // Notification reads follow each drawn reply, independently of the shared head receipt.
+
+    private static void savePending(SharedPreferences.Editor edit,String k,LinkedHashSet<String> ids) {
+        while (ids.size()>64) ids.remove(ids.iterator().next());
+        if (ids.isEmpty()) edit.remove("pending/"+k);
+        else edit.putString("pending/"+k,String.join(",",ids));
+    }
+
     static boolean notificationRead(Context context,String host,String id,String turn) {
-        if (viewed(context,host,id,turn)) return true;
-        SharedPreferences store=context.getSharedPreferences("viewed.v1",MODE_PRIVATE);
-        return Arrays.asList(store.getString("drawn/"+host+"/"+id,"").split(",")).contains(turn);
+        SharedPreferences store=latest(context);
+        String k=host+"/"+id;
+        return turn.equals(store.getString(k,null)) ? store.getBoolean("read/"+k,false) : pending(store,k).contains(turn);
+    }
+
+    // Notification dismissal and delivery history never change phone read state.
+    static final long DAY_MS=24L*60*60*1000;
+    private static final long DELIVERY_MS=60L*60*1000;
+
+    static SharedPreferences latest(Context c) {
+        return c.getSharedPreferences("latestCompletion.v1",MODE_PRIVATE);
+    }
+
+    // All observations and visibility callbacks run on the main thread. A missing
+    // completion (e.g. the next turn is active) never clears an observed reply.
+    static void observe(Context c,String host,JSONObject row) {
+        String id=row.optString("id"), turn=row.optString("completion");
+        long at=row.optLong("completedAt");
+        if (id.isEmpty() || turn.isEmpty() || at<=0) return;
+        String k=host+"/"+id;
+        SharedPreferences store=latest(c);
+        String prior=store.getString(k,"");
+        long previous=store.getLong("at/"+k,0);
+        // Completion times are in seconds. Only use an ordered timestamp for ties.
+        boolean newer=at>previous || (at==previous && startedLater(turn,prior));
+        SharedPreferences legacy=c.getSharedPreferences("viewed.v1",MODE_PRIVATE);
+        boolean migrate=legacy.contains(k) || legacy.contains("recent/"+k) || legacy.contains("drawn/"+k);
+        if (turn.equals(prior) && !migrate) return;
+        LinkedHashSet<String> ids=pending(store,k);
+        if (migrate) {
+            for (String name:Arrays.asList("recent/"+k,"drawn/"+k,k))
+                ids.addAll(Arrays.asList(legacy.getString(name,"").split(",")));
+            ids.remove("");
+        }
+        boolean seen=ids.remove(turn);
+        if (!newer && !seen && !migrate) return;
+        SharedPreferences.Editor edit=store.edit();
+        if (newer && !turn.equals(prior)) {
+            edit.putString(k,turn).putLong("at/"+k,at).putBoolean("read/"+k,seen);
+        } else if ((turn.equals(prior) && seen) || ids.remove(prior)) {
+            edit.putBoolean("read/"+k,true);
+        }
+        String current=newer ? turn : prior;
+        ids.removeIf(idSeen -> idSeen.equals(prior) || startedLater(current,idSeen));
+        savePending(edit,k,ids);
+        edit.apply();
+        if (migrate) legacy.edit().remove(k).remove("recent/"+k).remove("drawn/"+k).apply();
+    }
+
+    private static boolean startedLater(String turn,String prior) {
+        if (turn.length()!=36 || prior.length()!=36) return false;
+        try {
+            UUID a=UUID.fromString(turn), b=UUID.fromString(prior);
+            return a.version()==7 && b.version()==7 &&
+                (a.getMostSignificantBits()>>>16)>(b.getMostSignificantBits()>>>16);
+        } catch (IllegalArgumentException e) { return false; }
+    }
+
+    static boolean canNotify(Context context,String host,JSONObject row,long serverNowMs) {
+        String k=host+"/"+row.optString("id");
+        return row.optString("completion").equals(latest(context).getString(k,null))
+            && unreadMillis(context,k,serverNowMs,DELIVERY_MS)>0;
+    }
+
+    static long unreadMillis(Context context,String host,JSONObject row,long serverNowMs) {
+        return unreadMillis(context,host+"/"+row.optString("id"),serverNowMs,DAY_MS);
+    }
+
+    private static long unreadMillis(Context context,String k,long serverNowMs,long windowMs) {
+        SharedPreferences store=latest(context);
+        long completed=store.getLong("at/"+k,0);
+        if (completed<=0 || store.getBoolean("read/"+k,false)) return 0;
+        long age=Math.max(0,serverNowMs-completed*1000L);
+        return Math.max(0,windowMs-age);
     }
 
     static void replySeen(Context context,Pc pc,String id,String turn) {
         if (turn.isEmpty()) return;
-        String host=key(pc), k=host+"/"+id;
-        SharedPreferences store=context.getSharedPreferences("viewed.v1",MODE_PRIVATE);
-        if (!notificationRead(context,host,id,turn))
-            store.edit().putString("drawn/"+k,remember(store,"drawn/"+k,turn,64)).apply();
-        cancelMatching(context,k,id,turn);
+        String k=key(pc)+"/"+id;
+        SharedPreferences store=latest(context);
+        String current=store.getString(k,"");
+        if (turn.equals(current)) {
+            if (!store.getBoolean("read/"+k,false)) store.edit().putBoolean("read/"+k,true).apply();
+        } else if (!startedLater(current,turn)) {
+            LinkedHashSet<String> ids=pending(store,k);
+            if (ids.add(turn)) {
+                SharedPreferences.Editor edit=store.edit();
+                savePending(edit,k,ids);
+                edit.apply();
+            }
+        }
+        if (turn.equals(prefs(context).getString(k,null)))
+            context.getSystemService(NotificationManager.class).cancel(id,2);
     }
 
-    static void markViewed(Context context,Pc pc,String id,String turn) {
-        // Rapid queued turns can both be viewed before the first notification timer runs.
-        SharedPreferences store=context.getSharedPreferences("viewed.v1",MODE_PRIVATE);
-        String k=key(pc)+"/"+id;
-        String previous=store.getString(k,null);
-        if (previous!=null && !turn.equals(previous))
-            store.edit().putString(k,turn).putString("recent/"+k,remember(store,k,previous)).apply();
-        else store.edit().putString(k,turn).apply();
-        cancelMatching(context,k,id,turn);
-    }
+    // Delivery deduplication is independent of read status and Android dismissal.
     private static String remember(SharedPreferences store,String key,String turn) {
-        return remember(store,"recent/"+key,turn,8);
-    }
-    private static String remember(SharedPreferences store,String key,String turn,int limit) {
-        ArrayList<String> recent=new ArrayList<>(Arrays.asList(store.getString(key,"").split(",")));
+        ArrayList<String> recent=new ArrayList<>(Arrays.asList(store.getString("recent/"+key,"").split(",")));
         recent.remove("");
         recent.remove(turn);
         recent.add(turn);
-        if (recent.size()>limit) recent.remove(0);
+        if (recent.size()>8) recent.remove(0);
         return String.join(",",recent);
-    }
-
-    private static void cancelMatching(Context context,String key,String id,String turn) {
-        // One notification slot per chat. Its owner is written by notifyTurn on this same main thread.
-        if (turn.equals(prefs(context).getString(key,null)))
-            context.getSystemService(NotificationManager.class).cancel(id,2);
     }
 
     private int session;
@@ -267,11 +337,13 @@ public final class Alerts extends Service {
             // Give the foreground chat a frame to draw before notifying. This
             // event was observed after subscription even at second precision.
             String id=event.getString("id"), turn=event.getString("completion");
+            observe(this,host,event);
             boolean silent=muted(this,event.optLong("completedAt"),now);
+            long receivedAt=SystemClock.elapsedRealtime();
             int epoch=generation;
             main.postDelayed(()->{
                 if (!closed && epoch==generation && enabled(this))
-                    notifyTurn(host,id,turn,event,silent);
+                    notifyTurn(host,id,turn,event,silent,now*1000L+SystemClock.elapsedRealtime()-receivedAt);
             },1000);
             return;
         }
@@ -281,18 +353,19 @@ public final class Alerts extends Service {
             if(closed || !enabled(this)) return;
             JSONObject row=rows.getJSONObject(n);
             String id=row.getString("id"),turn=row.optString("completion"),k=host+"/"+id;
-            if(turn.isEmpty() || notificationRead(this,host,id,turn)) continue;
+            observe(this,host,row);
+            if(!canNotify(this,host,row,now*1000L)) continue;
             if(row.optLong("completedAt")<=baseline || turn.equals(store.getString(k,null))) continue;
             // A queued follow-up can take over immediately after completion.
             next.put(id,turn);
             if(!turn.equals(candidates.get(id)))continue;
-            notifyTurn(host,id,turn,row,muted(this,row.optLong("completedAt"),now));
+            notifyTurn(host,id,turn,row,muted(this,row.optLong("completedAt"),now),now*1000L);
         }
         candidates.clear(); candidates.putAll(next);
     }
 
-    private void notifyTurn(String host,String id,String turn,JSONObject row,boolean silent) {
-        if (turn.isEmpty() || notificationRead(this,host,id,turn) || !manager.areNotificationsEnabled()) return;
+    private void notifyTurn(String host,String id,String turn,JSONObject row,boolean silent,long serverNowMs) {
+        if (!canNotify(this,host,row,serverNowMs) || !manager.areNotificationsEnabled()) return;
         SharedPreferences store=prefs(this);
         String k=host+"/"+id;
         // An older event can race a newer snapshot for the same chat.

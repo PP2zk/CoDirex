@@ -96,7 +96,7 @@ public final class StateCheck extends Instrumentation {
             if(!vault.load().displayName().equals(b.address)) throw new AssertionError("Reset name");
             vault=new Vault(app);
             if(!Vault.same(vault.load(),b) || vault.all().size()!=2) throw new AssertionError("Active computer not retained");
-            Alerts.markViewed(app,b,"chat","done");
+            Alerts.replySeen(app,b,"chat","done");
             try {
                 vault.updateAddress(b,a.address);
                 throw new AssertionError("Duplicate address accepted");
@@ -106,10 +106,32 @@ public final class StateCheck extends Instrumentation {
             if(!vault.load().displayName().equals("Studio PC")) throw new AssertionError("Lost computer name");
             if(vault.all().size()!=2 || !vault.load().address.equals(moved.address)) throw new AssertionError("Address change");
             if(!Boolean.TRUE.equals(vault.chatGPTDictation(moved))) throw new AssertionError("Lost dictation setting");
+            String key=Alerts.key(a)+"/chat";
+            var legacy=app.getSharedPreferences("viewed.v1",Context.MODE_PRIVATE);
+            legacy.edit().putString(key,"last").putString("recent/"+key,"early").putString("drawn/"+key,"drawn").apply();
+            long at=100;
+            for (String turn:new String[]{"early","drawn","last"}) {
+                Alerts.observe(app,Alerts.key(a),new org.json.JSONObject().put("id","chat")
+                    .put("completion",turn).put("completedAt",at++));
+                if (!Alerts.latest(app).getBoolean("read/"+key,false)) throw new AssertionError("Legacy read lost");
+            }
+            if (legacy.contains(key) || legacy.contains("recent/"+key) || legacy.contains("drawn/"+key)
+                || Alerts.latest(app).contains("pending/"+key)) throw new AssertionError("Matched IDs retained");
+            Alerts.observe(app,Alerts.key(a),new org.json.JSONObject().put("id","chat")
+                .put("completion","new").put("completedAt",at));
+            if (Alerts.latest(app).getBoolean("read/"+key,true)) throw new AssertionError("Inherited read flag");
+            Alerts.replySeen(app,a,"chat","new");
+            if (!Alerts.latest(app).getBoolean("read/"+key,false) || Alerts.latest(app).contains("pending/"+key))
+                throw new AssertionError("Latest read should not be pending");
+            Alerts.replySeen(app,a,"chat","unmatched");
+            Alerts.prefs(app).edit().putString("recent/"+key,"sent").apply();
             vault.forget(moved);
+            for (String prefix:new String[]{"","at/","read/","pending/"})
+                if (Alerts.latest(app).contains(prefix+key)) throw new AssertionError("Retained "+prefix+" after Forget");
+            if (Alerts.prefs(app).contains("recent/"+key)) throw new AssertionError("Delivery history survived Forget");
             if(vault.chatGPTDictation(a)!=null || !Boolean.FALSE.equals(vault.chatGPTDictation(b)))
                 throw new AssertionError("Forget changed another dictation setting");
-            if(!Vault.same(vault.load(),b) || !Alerts.viewed(app,Alerts.key(b),"chat","done"))
+            if(!Vault.same(vault.load(),b) || !Alerts.notificationRead(app,Alerts.key(b),"chat","done"))
                 throw new AssertionError("Forget affected other computer");
             vault.save(a);
             if(!vault.load().nickname.isEmpty()) throw new AssertionError("Name survived forget");
@@ -125,14 +147,14 @@ public final class StateCheck extends Instrumentation {
                 Pc pc=new Pc("127.0.0.1:8731","fixture",new byte[]{1,2,3});
                 vault.save(pc);
                 Alerts.prefs(app).edit().putLong("device/test",1).apply();
-                Alerts.markViewed(app,pc,"chat","turn");
-                Alerts.markViewed(app,pc,"chat","next");
-                if (!Alerts.viewed(app,Alerts.key(pc),"chat","turn") || !Alerts.viewed(app,Alerts.key(pc),"chat","next"))
+                Alerts.replySeen(app,pc,"chat","turn");
+                Alerts.replySeen(app,pc,"chat","next");
+                if (!Alerts.notificationRead(app,Alerts.key(pc),"chat","turn") || !Alerts.notificationRead(app,Alerts.key(pc),"chat","next"))
                     throw new AssertionError("Lost a read during rapid completion");
                 pc.socketClosing(4001,"unpaired");
                 waitForIdleSync();
                 if (vault.load()!=null || Alerts.enabled(app)!=enabled ||
-                    Alerts.prefs(app).contains("device/test") || Alerts.viewed(app,Alerts.key(pc),"chat","turn"))
+                    Alerts.prefs(app).contains("device/test") || Alerts.notificationRead(app,Alerts.key(pc),"chat","turn"))
                     throw new AssertionError("Invalid state after revocation");
                 vault.save(pc);
                 if (Alerts.enabled(app)!=enabled) throw new AssertionError("Pairing changed preference");

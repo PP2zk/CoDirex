@@ -100,7 +100,7 @@ func (a api) socket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.URL.Path == "/live" {
-		a.liveSocket(r.Context(), conn, b, token)
+		a.liveSocket(r.Context(), conn, b, token, r.Header.Get(phoneReadsHeader) == "1")
 		return
 	}
 	// A separate baseline prevents old desktop-read turns from surfacing on upgrade.
@@ -161,7 +161,7 @@ func (a api) socket(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// A queued follow-up may already own the thread. Confirm account membership
+// A queued follow-up may already own the thread. Confirm local list visibility
 // and title without substituting a different turn from the current snapshot.
 func (a api) pushTurn(parent context.Context, conn *websocket.Conn, token string, since int64, event completionEvent) bool {
 	if event.at > 0 && event.at < since {
@@ -170,10 +170,9 @@ func (a api) pushTurn(parent context.Context, conn *websocket.Conn, token string
 	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
 	defer cancel()
 	var page threadPage
-	err := a.call(ctx, "thread/list", object{
-		"includedThreadIds": []string{event.thread}, "currentAccountOnly": true,
-		"useStateDbOnly": true, "limit": 1, "modelProviders": []string{},
-	}, &page)
+	params := recentThreadParams(1)
+	params["includedThreadIds"] = []string{event.thread}
+	err := a.call(ctx, "thread/list", params, &page)
 	if err != nil || ctx.Err() != nil || !a.allowed(token) {
 		return false
 	}

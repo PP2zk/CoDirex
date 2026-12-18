@@ -1,7 +1,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const vm = require("node:vm");
-const source = require("node:fs").readFileSync(__dirname+"/prediction.js","utf8");
+const source = require("./renderer-fixture.cjs")("prediction");
 
 test("background predictions only read the exact authenticated Desktop cache entry", async () => {
     const token={id:1}, route={}, composer={}, dismissed={};

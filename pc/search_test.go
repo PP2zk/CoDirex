@@ -13,7 +13,7 @@ type searchRPC struct {
 }
 
 func (f *searchRPC) call(_ context.Context, method string, p object, out any) error {
-	if method != "thread/list" || p["currentAccountOnly"] != true || p["useStateDbOnly"] != true || p["searchTerm"] != nil {
+	if method != "thread/list" || p["currentAccountOnly"] != nil || p["archived"] != false || p["sourceKinds"] == nil || p["useStateDbOnly"] != true || p["searchTerm"] != nil {
 		return fmt.Errorf("unexpected search request %v", p)
 	}
 	f.calls++

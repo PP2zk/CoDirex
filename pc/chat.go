@@ -44,6 +44,7 @@ func (r receipt) unread() bool {
 }
 
 type request struct {
+	phoneReads                                          bool
 	ProjectID                                           string
 	Profile, PreviousProfile                            string
 	Settings                                            *turnSettings
@@ -131,11 +132,19 @@ type threadPage struct {
 	NextCursor *string
 }
 
-// Desktop searchTerm is case-sensitive. Filter the account's indexed titles
+// Match Desktop Recent across account switches.
+func recentThreadParams(limit int) object {
+	return object{
+		"sortKey": "updated_at", "limit": limit, "useStateDbOnly": true,
+		"archived": false, "modelProviders": []string{}, "sourceKinds": []string{},
+	}
+}
+
+// Desktop searchTerm is case-sensitive. Filter local indexed titles
 // before resolving projects and unread turns. Keep desktop cursors opaque.
 func (s *service) threadPage(ctx context.Context, q request) (threadPage, error) {
 	const size = 40
-	p := object{"sortKey": "updated_at", "limit": size, "useStateDbOnly": true, "currentAccountOnly": true, "modelProviders": []string{}}
+	p := recentThreadParams(size)
 	if q.Cursor != "" {
 		p["cursor"] = q.Cursor
 	}
@@ -179,8 +188,8 @@ func (s *service) threadPage(ctx context.Context, q request) (threadPage, error)
 	}
 }
 
-// Only a phone notification subscription supplies a cutoff. The foreground list
-// and legacy clients still use the desktop's shared unread receipt.
+// Phones with local read tracking need the latest completion even after a
+// desktop receipt. Only notification snapshots apply a reconnect cutoff.
 func (s *service) listSince(ctx context.Context, q request, since int64) (object, error) {
 	var revision uint64
 	if b, ok := s.rpc.(*broker); ok {
@@ -199,7 +208,7 @@ func (s *service) listSince(ctx context.Context, q request, since int64) (object
 		row := t.view()
 		row["projectName"] = names[t.ProjectID]
 		state := res.ReadStates[t.ID]
-		eligible := state.unread()
+		eligible := q.phoneReads || state.unread()
 		if since > 0 {
 			eligible = t.UpdatedAt == 0 || t.UpdatedAt >= since
 		}
@@ -207,7 +216,7 @@ func (s *service) listSince(ctx context.Context, q request, since int64) (object
 			last, err := s.latest(ctx, t.ID)
 			if err == nil && last.Status == "completed" && last.CompletedAt > since {
 				row["completion"] = last.ID
-				if since == 0 && state.FirstUnread.Type == "threadStart" {
+				if !q.phoneReads && since == 0 && state.FirstUnread.Type == "threadStart" {
 					row["unreadFromStart"] = true
 					row["revision"] = state.Revision
 				}
@@ -583,6 +592,13 @@ func (s *service) chatSnapshot(ctx context.Context, q request, single bool, send
 		return nil, err
 	}
 	view["turnPaging"] = true
+	// Include the newest completed turn in each descending slice, even behind a running head.
+	for _, tr := range turns.Data {
+		if tr.Status == "completed" && tr.ID != "" && tr.CompletedAt > 0 {
+			view["completion"], view["completedAt"] = tr.ID, tr.CompletedAt
+			break
+		}
+	}
 	if single {
 		view["slice"] = true
 		if len(turns.Data) > 0 {

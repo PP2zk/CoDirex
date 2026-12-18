@@ -2,6 +2,8 @@
 
 CoDirex is a native English-language Android client for paired Windows computers. It requires Android 8.0 (API 26) or later and an IPv4 route from the phone to the PC.
 
+Each phone remembers the latest completed reply it has seen in each chat. Its blue dot stays until you read that reply on the phone or 24 hours pass, even if a queued task starts. Forgetting a computer clears its read history. CoDirex only sends notifications for replies less than an hour old, including after reconnecting. Delivered notifications have no automatic timeout. Reading the reply on this phone clears both. Dismissing a notification leaves the dot intact.
+
 ## Build
 
 Use JDK 21, Gradle 9.2.1, Android SDK platform 36 and build-tools 36.0.0. Set `ANDROID_HOME` to your SDK directory. From the repository root, run

@@ -200,6 +200,7 @@ final class Pc {
         MissingEndpoint() { super("Update CoDirex on your computer."); }
     }
 
+    static final String PHONE_READS="X-CoDirex-Phone-Reads";
     JSONObject post(String path, JSONObject request) throws Exception {
         boolean pairing = path.equals("/pair");
         if (!pairing && der == null) throw new Failure("Pair with your computer first.");
@@ -220,6 +221,7 @@ final class Pc {
             conn.setInstanceFollowRedirects(false);
             conn.setUseCaches(false);
             conn.setRequestMethod("POST");
+            if (path.equals("/threads")) conn.setRequestProperty(PHONE_READS,"1");
             conn.setDoOutput(true);
             conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
             if (der!=null && phoneTag!=null && (pairing || path.equals("/threads") || path.equals("/chat/slice"))) {

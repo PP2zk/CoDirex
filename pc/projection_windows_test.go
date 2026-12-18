@@ -40,7 +40,7 @@ func testProjectionHome(t *testing.T) string {
 	if err := os.Mkdir(home, 0700); err != nil {
 		t.Fatal(err)
 	}
-	init, _ := json.Marshal(object{"result": object{"codexHome": home, "userAgent": "Codex Desktop/0.178.0-alpha.5 (Windows 10.0.19045; x86_64) dumb (direct_test; 0.1)"}})
+	init, _ := json.Marshal(object{"result": object{"codexHome": home, "userAgent": "Codex Desktop/0.199.0 (Windows 10.0.19045; x86_64) dumb (direct_test; 0.1)"}})
 	got := localProjectionHome(init)
 	if got != home {
 		t.Fatalf("resolved home %q, want %q", got, home)
@@ -48,17 +48,15 @@ func testProjectionHome(t *testing.T) string {
 	return got
 }
 
-func TestProjectionVersion(t *testing.T) {
-	for agent, want := range map[string]string{
-		"desktop/0.178.0-alpha.5 (Windows)":             "home",
-		"Codex Desktop/0.178.0-alpha.50 (Windows)":      "",
-		"desktop/unknown Codex Desktop/0.178.0-alpha.5": "",
-		"/0.178.0-alpha.5":                              "",
-		"Codex Desktop":                                 "",
-	} {
-		line, _ := json.Marshal(object{"result": object{"codexHome": "home", "userAgent": agent}})
+func TestProjectionHome(t *testing.T) {
+	for _, home := range []string{"C:\\Codex home", "\\\\?\\C:\\Codex home", "relative", "\\\\server\\share", ""} {
+		line, _ := json.Marshal(object{"result": object{"codexHome": home}})
+		want := home
+		if home == "relative" || home == "\\\\server\\share" {
+			want = ""
+		}
 		if got := localProjectionHome(line); got != want {
-			t.Errorf("%q resolved %q", agent, got)
+			t.Errorf("home %q resolved %q", home, got)
 		}
 	}
 }
@@ -98,7 +96,7 @@ func TestProjectionBoundaries(t *testing.T) {
 			t.Fatal(sql, rc)
 		}
 	}
-	exec(fmt.Sprintf(`CREATE TABLE _sqlx_migrations(version);INSERT INTO _sqlx_migrations VALUES(11);
+	exec(fmt.Sprintf(`CREATE TABLE _sqlx_migrations(version,success);INSERT INTO _sqlx_migrations VALUES(11,1);
  CREATE TABLE thread_history_projection_state(thread_id,next_rollout_byte_offset,items_revision_byte_offset,next_rollout_ordinal);
  CREATE TABLE thread_turns(thread_id,turn_id,root_turn_id,status,completed_at,rollout_ordinal,rollout_end_ordinal,rollout_end_byte_offset,first_user_item_id,final_agent_item_id);
  CREATE TABLE thread_items(thread_id,turn_id,item_json,item_id,started_at_ms,completed_at_ms,rollout_ordinal,updated_at_ordinal);
@@ -116,8 +114,33 @@ func TestProjectionBoundaries(t *testing.T) {
 		t.Fatal(rows)
 	}
 	checkDesktopPages(t, home, th, tr)
+	// Exercise both projection filtering and the full broker pagination path.
+	for _, item := range []string{
+		`{"type":"subAgentActivity","model":"test","reasoningEffort":"medium","id":"reply","kind":"started","agentThreadId":"child","agentPath":"/root/child"}`,
+		`{"type":"hookPrompt","id":"reply","fragments":[{"hookRunId":"run","text":"note"}]}`,
+		`{"type":"plan","id":"reply","text":"next"}`,
+		`{"type":"functionCallOutput","id":"reply","name":"test","output":"ok"}`,
+		`{"type":"mcpToolCall","id":"reply","server":"s","tool":"t","arguments":{},"status":"completed","result":{"content":[{"type":"text","text":"ok"}]}}`,
+		`{"type":"dynamicToolCall","id":"reply","tool":"t","arguments":{},"status":"completed"}`,
+		`{"type":"imageView","id":"reply","path":"demo file.png"}`,
+		`{"type":"imageGeneration","id":"reply","status":"completed","fileId":"file","result":""}`,
+		`{"type":"sleep","id":"reply","durationMs":42}`,
+		`{"type":"enteredReviewMode","id":"reply","review":"start"}`,
+		`{"type":"exitedReviewMode","id":"reply","review":"done"}`,
+	} {
+		exec(`UPDATE thread_items SET item_json='` + item + `' WHERE item_id='reply'`)
+		checkDesktopPages(t, home, th, tr)
+	}
+	exec(`UPDATE thread_items SET item_json='{"id":"reply","type":"agentMessage","text":"hi"}' WHERE item_id='reply'`)
+	// A later native CLI, a different rollout producer and additive migrations
+	// must remain eligible when the leaf and pagination contract still match.
+	th.CLIVersion = "0.198.0"
+	exec("INSERT INTO _sqlx_migrations VALUES(12,1); ALTER TABLE thread_turns ADD COLUMN optional_metadata TEXT")
+	checkDesktopPages(t, home, th, tr)
 	for _, change := range []string{
-		"UPDATE _sqlx_migrations SET version=12",
+		"UPDATE _sqlx_migrations SET success=0 WHERE version=12",
+		"UPDATE thread_items SET rollout_ordinal=NULL WHERE item_id='ask'",
+		"UPDATE thread_items SET rollout_ordinal=22 WHERE item_id='reply'",
 		"UPDATE thread_turns SET rollout_ordinal=20",
 		"UPDATE thread_turns SET root_turn_id='other'",
 		"UPDATE thread_turns SET completed_at=99",
@@ -137,9 +160,14 @@ func TestProjectionBoundaries(t *testing.T) {
 		if get() != nil || (change != "UPDATE thread_turns SET completed_at=99" && projectedOpening(context.Background(), home, th, id) != nil) {
 			t.Fatal("accepted", change)
 		}
-		exec("DELETE FROM thread_items;INSERT INTO thread_items SELECT * FROM backup;DROP TABLE backup;DELETE FROM thread_turns;INSERT INTO thread_turns SELECT * FROM turns;DROP TABLE turns;DELETE FROM thread_history_projection_state;INSERT INTO thread_history_projection_state SELECT * FROM states;DROP TABLE states;UPDATE _sqlx_migrations SET version=11")
+		exec("DELETE FROM thread_items;INSERT INTO thread_items SELECT * FROM backup;DROP TABLE backup;DELETE FROM thread_turns;INSERT INTO thread_turns SELECT * FROM turns;DROP TABLE turns;DELETE FROM thread_history_projection_state;INSERT INTO thread_history_projection_state SELECT * FROM states;DROP TABLE states;UPDATE _sqlx_migrations SET success=1")
 	}
 	exec(`UPDATE thread_items SET item_json='{"id":"ask","type":"userMessage","content":[{"type":"text","text":"test"}]}' WHERE item_id='ask'`)
+	exec("DROP INDEX idx_thread_items_by_turn_page")
+	if get() != nil {
+		t.Fatal("incompatible schema")
+	}
+	exec("CREATE INDEX idx_thread_items_by_turn_page ON thread_items(thread_id,turn_id,rollout_ordinal)")
 	rpc := &slowHistory{}
 	svc := &service{rpc: rpc, projectionHome: home}
 	q := request{ID: fixtureThread, TurnID: id, HeadID: "head", ItemID: "ask", OriginalHash: fmt.Sprintf("%x", sha256.Sum256([]byte("test")))}

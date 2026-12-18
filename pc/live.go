@@ -63,7 +63,7 @@ func (b *broker) broadcast(id, method string) {
 	})
 }
 
-func (a api) liveSocket(parent context.Context, c *websocket.Conn, b *broker, token string) {
+func (a api) liveSocket(parent context.Context, c *websocket.Conn, b *broker, token string, phoneReads bool) {
 	var q struct {
 		ID, Search            string
 		Preview, WatchArchive bool
@@ -144,7 +144,7 @@ func (a api) liveSocket(parent context.Context, c *websocket.Conn, b *broker, to
 			read, done := context.WithTimeout(ctx, 30*time.Second)
 			var page object
 			if q.ID == "" {
-				page, err = a.list(read, request{Search: q.Search})
+				page, err = a.list(read, request{Search: q.Search, phoneReads: phoneReads})
 			} else {
 				var preview func(object)
 				if q.Preview {

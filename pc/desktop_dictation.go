@@ -104,26 +104,19 @@ func (d *desktopPipe) transcribe(c net.Conn, wav []byte) {
 		if d.call(ctx, "", "Target.attachToTarget", object{"targetId": t.TargetID, "flatten": true}, &a) != nil || a.SessionID == "" {
 			continue
 		}
-		var r struct {
-			Result struct {
-				Value   json.RawMessage
-				Subtype string
-			}
-			ExceptionDetails json.RawMessage
-		}
-		err := d.call(ctx, a.SessionID, "Runtime.evaluate", object{"expression": "(" + dictationJS + ")(" + string(audio) + ")", "awaitPromise": true, "returnByValue": true, "silent": true}, &r)
+		raw, err := d.evaluateRenderer(ctx, a.SessionID, "Dictation", dictationJS, audio)
 		cleanup, end := context.WithTimeout(context.Background(), time.Second)
 		d.call(cleanup, "", "Target.detachFromTarget", object{"sessionId": a.SessionID}, &object{})
 		end()
 		// Only an explicit unsupported result permits checking another window.
-		if err == nil && len(r.ExceptionDetails) == 0 && r.Result.Subtype == "null" {
+		if err == nil && string(raw) == "null" {
 			continue
 		}
 		if err != nil {
 			return
 		}
 		var result voiceResult
-		if len(r.ExceptionDetails) != 0 || json.Unmarshal(r.Result.Value, &result) != nil || len(result.Text) > 64<<10 {
+		if json.Unmarshal(raw, &result) != nil || len(result.Text) > 64<<10 {
 			result = voiceResult{Failure: "unexpected"}
 		}
 		result.Available = true

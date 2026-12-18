@@ -1,31 +1,36 @@
-async function installEffortDisplay() {
+async function installEffortDisplay(input, runtime, report) {
     if (location.origin !== "app://-" || window !== window.top) return "";
-    const entry = Array.from(document.scripts).find(s => s.src === "app://-/assets/348410.05d7693a3f.js");
-    if (!entry) return "";
-    const {__webpack_require__: load} = await import(entry.src);
+    const load = await runtime();
+    if (!load) return "";
     const installed = Symbol.for("codirex.catalog-efforts");
-    if (load[installed]) return "ready";
+    if (load[installed]) { report("ready"); return "ready"; }
     // Wait for Desktop's own picker chunk. Do not initialize unrelated modules.
-    if (!load.c?.moNn || !load.c?.Q3tq) {
-        if (!load.c) return "";
+    if (!load.c) { report("picker-cache"); return ""; }
+    const cached = id => !!load.c[load.resolveID(id)];
+    const available = () => cached("moNn") && cached("Q3tq");
+    if (!available()) {
+        const mounted = document.querySelector?.("[data-model-picker-guide-open]");
+        report(mounted ? "picker-missing" : "picker-pending");
         const waiting = Symbol.for("codirex.waiting-for-picker");
         if (!load[waiting]) {
             let attempts = 0;
             load[waiting] = setInterval(() => {
-                if (++attempts < 60 && !(load.c.moNn && load.c.Q3tq)) return;
+                let ready;
+                try { ready = available(); } catch { ready = false; }
+                if (++attempts < 60 && !ready) return;
                 clearInterval(load[waiting]);
                 delete load[waiting];
-                if (load.c.moNn && load.c.Q3tq) installEffortDisplay().catch(()=>{});
+                if (ready) installEffortDisplay(input, runtime, report).catch(()=>{});
             }, 500);
         }
         return "";
     }
     const labels = load("moNn"), visibility = load("Q3tq").p;
     const levels = load("dl1g").n;
-    if (!Array.isArray(levels) || !levels.includes("max") ||
-        typeof visibility?.resolve !== "function" || typeof labels.$ !== "function") return "";
+    if (!Array.isArray(levels) || !levels.length || levels.some(level => typeof level !== "string" || !level) ||
+        typeof visibility?.resolve !== "function" || typeof labels.$ !== "function") { report("picker-api"); return ""; }
     const tables = [labels.$(false), labels.$(true), labels.$(false,"work-slider"), labels.$(true,"work-slider")];
-    if (tables.some(table => !table || levels.some(level => !table[level]?.id))) return "";
+    if (tables.some(table => !table || levels.some(level => !table[level]?.id))) { report("picker-labels"); return ""; }
 
     // Keep the model's advertised options, order and values. The account's
     // display preference otherwise hides even supported levels like Max.
@@ -66,5 +71,6 @@ async function installEffortDisplay() {
         table[level] = {id:"codirex.catalog."+level, defaultMessage:level==="xhigh"?"Extra High":level[0].toUpperCase()+level.slice(1)};
     }
     load[installed] = true;
+    report("ready");
     return "ready";
 }

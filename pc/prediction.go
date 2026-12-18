@@ -195,11 +195,13 @@ func (d *desktopPipe) readDesktopState(ctx context.Context, q editInput, enc *js
 	}
 	args := []any{q.ID, q.TurnID}
 	script := predictionJS
+	feature := "Suggested replies"
 	if q.PredictionScope {
 		args = append(args, true)
 	}
 	if q.Activity {
 		script = activityJS
+		feature = "Activity titles"
 		args = append(args, q.Previous)
 		if len(targets) > 1 && q.ActivityHint != nil {
 			// Prefer the window already showing this turn. Otherwise choose
@@ -227,7 +229,7 @@ func (d *desktopPipe) readDesktopState(ctx context.Context, q editInput, enc *js
 	var cached string
 	var scope suggestionScope
 	for _, target := range targets {
-		if value := d.windowValue(ctx, target, script, data, true); value != "" {
+		if value := d.windowValue(ctx, target, script, data, feature); value != "" {
 			if q.Activity {
 				enc.Encode(value)
 				return

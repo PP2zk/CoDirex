@@ -23,7 +23,7 @@ var effortDisplayJS string
 
 // Run on window discovery and repeat the cheap installed check on navigation.
 // The picker chunk may not exist until the user opens a composer.
-var observeChatJS = "function(previous){void (" + effortDisplayJS + ")().catch(()=>{});return (" + mountedChatJS + ")(previous)}"
+var observeChatJS = "async function(previous,runtime,report){try{await (" + effortDisplayJS + ")(previous,runtime,report)}catch{report(\"picker-api\")}return (" + mountedChatJS + ")(previous)}"
 
 // Owned by the process waiting for Desktop, not by individual app servers,
 // phone connections or windows. Only confirmed timeline IDs enter the file.
@@ -152,21 +152,22 @@ func (d *desktopPipe) windows(ctx context.Context) ([]string, error) {
 
 func (d *desktopPipe) mounted(ctx context.Context, target string, previous *string) string {
 	arg, _ := json.Marshal(previous)
-	return d.windowValue(ctx, target, mountedChatJS, arg, true)
+	return d.windowValue(ctx, target, mountedChatJS, arg, "")
 }
 
-func (d *desktopPipe) windowValue(ctx context.Context, target, script string, arg []byte, await bool) string {
+func (d *desktopPipe) windowValue(ctx context.Context, target, script string, arg []byte, feature string) string {
 	var attached struct{ SessionID string }
 	if d.call(ctx, "", "Target.attachToTarget", object{"targetId": target, "flatten": true}, &attached) != nil || attached.SessionID == "" {
 		return ""
 	}
 	sid := attached.SessionID
-	var r struct{ Result struct{ Value string } }
-	d.call(ctx, sid, "Runtime.evaluate", object{"expression": "(" + script + ")(" + string(arg) + ")", "returnByValue": true, "awaitPromise": await}, &r)
+	raw, _ := d.evaluateRenderer(ctx, sid, feature, script, arg)
+	var value string
+	_ = json.Unmarshal(raw, &value)
 	cleanup, end := context.WithTimeout(context.Background(), 250*time.Millisecond)
 	defer end()
 	d.call(cleanup, "", "Target.detachFromTarget", object{"sessionId": sid}, &object{})
-	return r.Result.Value
+	return value
 }
 
 // Discover new windows independently of phone traffic, including manual visits.
@@ -188,7 +189,7 @@ func (d *desktopPipe) observeWindows(ctx context.Context) {
 				for ctx.Err() == nil {
 					wait, stop := context.WithTimeout(ctx, 34*time.Second)
 					arg, _ := json.Marshal(previous)
-					state := d.windowValue(wait, id, observeChatJS, arg, true)
+					state := d.windowValue(wait, id, observeChatJS, arg, "Effort picker")
 					stop()
 					if state == "" {
 						return

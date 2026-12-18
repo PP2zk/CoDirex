@@ -114,6 +114,7 @@ final class LiveSocket extends WebSocketListener {
         this.failure=failure;
         subscription="{\"watchArchive\":true,\"id\":"+JSONObject.quote(id)+",\"search\":"+JSONObject.quote(search)+"}";
         Request request=new Request.Builder().url("wss://"+pc.address+"/live")
+            .header(Pc.PHONE_READS,"1")
             .header("Authorization","Bearer "+pc.token).build();
         socket=client(pc).newWebSocket(request,this);
     }

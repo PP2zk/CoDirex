@@ -30,7 +30,7 @@ CoDirex is an independent project unaffiliated with OpenAI. You need your own de
 
 ## Before you connect
 
-Use Android 8+ and Windows x64 with the OpenAI.Codex desktop package. The integration targets desktop build **26.1212.2500.0** and its bundled CLI **0.178.0-alpha.5**. Other versions can break features that depend on private desktop modules.
+Use Android 8+ and Windows x64 with the OpenAI.Codex desktop package. CoDirex checks the desktop modules and history format it needs. Updates can still break individual enhancements. If a tray warning appears, click the icon to review it or right-click to locate the log.
 
 For new chats, **Computer default** follows the desktop account's saved local permission choice, subject to project and policy restrictions. If the PC has **Full access** selected, a new phone-created chat can run commands without asking for approval. Choose **Read only** on the phone to restrict that chat.
 
@@ -47,6 +47,8 @@ For new chats, **Computer default** follows the desktop account's saved local pe
 
 ## Operation and recovery
 
+- Each phone remembers the latest completed reply it has seen in each chat. Its blue dot stays until you read that reply on the phone or 24 hours pass, even if a queued task starts. Forgetting a computer clears its read history. CoDirex only sends notifications for replies less than an hour old, including after reconnecting. Delivered notifications have no automatic timeout. Reading the reply on this phone clears both. Dismissing a notification leaves the dot intact.
+- Switching desktop accounts can leave local conversations and their linked files accessible to paired phones. Review paired devices before sharing a PC.
 - Keep the PC awake and the companion running. For connection failures, check the selected address, phone route and Windows firewall. After an uncertain send, check the chat before retrying.
 - In a new chat, applying a model or effort saves the desktop defaults. In an existing local chat, changing only effort stays in that chat. Switching models within a provider updates the chat and defaults.
 - The launcher uses privileged local debugging pipes to integrate with the running desktop UI. It can change history loading, effort labels, activity titles and reply suggestions. Start ChatGPT normally after quitting the integrated instance to run without these changes.
