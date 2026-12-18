@@ -235,6 +235,9 @@ func (f *branchFixture) call(_ context.Context, method string, p object, out any
 	case "thread/read":
 		reply = object{"thread": thread{ID: fixtureThread, Name: "Demo"}}
 	case "thread/list":
+		if p["currentAccountOnly"] != nil || p["archived"] != false {
+			return fmt.Errorf("branch names must cover all active local chats")
+		}
 		if p["cursor"] == nil {
 			reply = object{"data": []thread{{Name: "Demo (4)"}}, "nextCursor": "more"}
 		} else {

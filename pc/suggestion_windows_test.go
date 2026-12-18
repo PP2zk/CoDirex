@@ -3,8 +3,11 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -56,7 +59,7 @@ func TestDesktopSuggestionPersistence(t *testing.T) {
 		}
 	}
 	const kind = "composer_predictions"
-	path := suggestionPath(dir, "account", id, turn)
+	path := suggestionPath(dir, id, turn)
 	save := func() {
 		b := open("account", text)
 		request(b, "live", turn, kind, false)
@@ -95,10 +98,10 @@ func TestDesktopSuggestionPersistence(t *testing.T) {
 			if lookups > 1 {
 				target = turn
 			}
-			key, _ := json.Marshal(object{"owner": "account", "turn": target, "stamp": "revision"})
+			key, _ := json.Marshal(object{"owner": "other", "turn": target, "stamp": "revision"})
 			return string(key)
 		}
-		if args[1] != turn || args[3].(object)["text"] != text {
+		if args[3].(object)["owner"] != "other" || args[1] != turn || args[3].(object)["text"] != text {
 			t.Fatal("wrong restore target")
 		}
 		return "restored"
@@ -111,7 +114,7 @@ func TestDesktopSuggestionPersistence(t *testing.T) {
 	if got != "left-busy" {
 		t.Fatal(got)
 	}
-	saved := readSavedSuggestion(dir, "account", id, turn)
+	saved := readSavedSuggestion(dir, id, turn)
 	candidate := restoredCandidate(saved, "account", "revision")
 	if candidate["text"] != text || candidate["responseId"] != "resp" || len(candidate) != 4 {
 		t.Fatal("missing or excessive renderer payload")
@@ -147,13 +150,51 @@ func TestDesktopSuggestionPersistence(t *testing.T) {
 		t.Fatal("missing scope probe")
 	}
 	b = open("account", "")
-	request(open("other", ""), "other", turn, kind, false)
+	request(open("other", ""), "other", turn, kind, true)
+	request(open("", ""), "signed-out", turn, kind, false)
 	request(b, "other-turn", next, kind, false)
 	request(b, "unrelated", turn, "activity_labels", false)
 	for _, m := range []string{"thread/closed", "account/updated", "turn/started", "turn/failed", "thread/unarchived", "item/completed"} {
 		event(b, m, "agentMessage")
 	}
 	request(b, "retained", turn, kind, true)
+	// Simulate a pre-0.3.5 sample saved by another account.
+	legacyHash := sha256.Sum256([]byte("account"))
+	legacy := filepath.Join(dir, id, fmt.Sprintf("%s-%x.bin", turn, legacyHash))
+	original := readSavedSuggestion(dir, id, turn)
+	raw, _ := json.Marshal(original)
+	if err := os.WriteFile(legacy, sealSuggestion(raw, legacyHash, false), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	request(open("other", ""), "legacy", turn, kind, true)
+	request(open("other", ""), "legacy-next", next, kind, false)
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatal("passive legacy read rewrote cache")
+	}
+	if err := os.Chtimes(legacy, old, old); err != nil {
+		t.Fatal(err)
+	}
+	secondHash := sha256.Sum256([]byte("second"))
+	second := filepath.Join(dir, id, fmt.Sprintf("%s-%x.bin", turn, secondHash))
+	newer := bytes.ReplaceAll(raw, []byte(`"resp"`), []byte(`"newer"`))
+	if err := os.WriteFile(second, sealSuggestion(newer, secondHash, false), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(readSavedSuggestion(dir, id, turn).Result, []byte("newer")) {
+		t.Fatal("newest legacy suggestion not selected")
+	}
+	if err := os.WriteFile(second, []byte("broken"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	request(open("other", ""), "legacy-fallback", turn, kind, true)
+	event(b, "item/completed", "userMessage")
+	if _, err := os.Stat(legacy); !os.IsNotExist(err) {
+		t.Fatal("legacy file survived send")
+	}
+	save()
 	if err := os.WriteFile(path, []byte("corrupt"), 0600); err != nil {
 		t.Fatal(err)
 	}

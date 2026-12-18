@@ -4,8 +4,8 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -62,15 +62,18 @@ func newSuggestionStore(pipe string) *suggestionStore {
 	}}
 }
 
-func suggestionPath(dir, owner, id, turn string) string {
-	return filepath.Join(dir, id, fmt.Sprintf("%s-%x.bin", turn, sha256.Sum256([]byte(owner))))
+func suggestionPath(dir, id, turn string) string {
+	return filepath.Join(dir, id, turn+".bin")
 }
 
-func sealSuggestion(data []byte, owner string, decrypt bool) []byte {
-	if len(data) == 0 || len(data) > 256<<10 || owner == "" {
+func suggestionEntropy(id, turn string) [32]byte {
+	return sha256.Sum256([]byte("CoDirex/suggestions/" + id + "/" + turn))
+}
+
+func sealSuggestion(data []byte, hash [32]byte, decrypt bool) []byte {
+	if len(data) == 0 || len(data) > 256<<10 {
 		return nil
 	}
-	hash := sha256.Sum256([]byte(owner))
 	entropy := windows.DataBlob{Size: 32, Data: &hash[0]}
 	in := windows.DataBlob{Size: uint32(len(data)), Data: &data[0]}
 	var out windows.DataBlob
@@ -87,19 +90,49 @@ func sealSuggestion(data []byte, owner string, decrypt bool) []byte {
 	return bytes.Clone(unsafe.Slice(out.Data, out.Size))
 }
 
-func readSavedSuggestion(dir, owner, id, turn string) savedSuggestion {
-	var saved savedSuggestion
-	if dir == "" || owner == "" || !uuid.MatchString(id) || !uuid.MatchString(turn) {
-		return saved
-	}
-	data, err := os.ReadFile(suggestionPath(dir, owner, id, turn))
-	if err != nil || json.Unmarshal(sealSuggestion(data, owner, true), &saved) != nil || saved.Thread != id || saved.Turn != turn || predictionText(saved.Text) == "" || saved.Result == nil {
+var suggestionFilename = regexp.MustCompile(`^[a-fA-F0-9-]{36}(-[a-f0-9]{64})?\.bin$`)
+
+func readSavedSuggestion(dir, id, turn string) savedSuggestion {
+	if dir == "" || !uuid.MatchString(id) || !uuid.MatchString(turn) {
 		return savedSuggestion{}
 	}
-	return saved
+	read := func(path string, entropy [32]byte) savedSuggestion {
+		var saved savedSuggestion
+		data, err := os.ReadFile(path)
+		if err != nil || json.Unmarshal(sealSuggestion(data, entropy, true), &saved) != nil ||
+			saved.Thread != id || saved.Turn != turn || predictionText(saved.Text) == "" || saved.Result == nil {
+			return savedSuggestion{}
+		}
+		return saved
+	}
+	path := suggestionPath(dir, id, turn)
+	if saved := read(path, suggestionEntropy(id, turn)); saved.Result != nil {
+		return saved
+	}
+	// Before 0.3.5 the filename suffix held the exact DPAPI entropy.
+	// Prefer the newest valid legacy sample without rewriting it on phone reads.
+	var best savedSuggestion
+	var latest time.Time
+	entries, _ := os.ReadDir(filepath.Dir(path))
+	for _, e := range entries {
+		name := e.Name()
+		if !e.Type().IsRegular() || !strings.HasPrefix(name, turn+"-") || !suggestionFilename.MatchString(name) {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil || !info.ModTime().After(latest) {
+			continue
+		}
+		var hash [32]byte
+		if _, err := hex.Decode(hash[:], []byte(name[len(turn)+1:len(name)-4])); err != nil {
+			continue
+		}
+		if saved := read(filepath.Join(dir, id, name), hash); saved.Result != nil {
+			best, latest = saved, info.ModTime()
+		}
+	}
+	return best
 }
-
-var suggestionFilename = regexp.MustCompile(`^[a-fA-F0-9-]{36}-[a-f0-9]{64}\.bin$`)
 
 func (s *suggestionStore) reset(id string) {
 	if s == nil || (id != "" && !uuid.MatchString(id)) {
@@ -112,7 +145,7 @@ func (s *suggestionStore) reset(id string) {
 			delete(s.pending, key)
 		}
 	}
-	// An account change cancels pending writes but keeps each owner's files.
+	// An account change cancels pending writes but keeps local suggestions.
 	if id == "" {
 		return
 	}
@@ -152,7 +185,10 @@ func (s *suggestionStore) request(line []byte) json.RawMessage {
 		return nil
 	}
 	scope := s.probe(entry.Thread, entry.Turn, true)
-	saved := readSavedSuggestion(s.dir, scope.Owner, entry.Thread, entry.Turn)
+	if scope.Owner == "" {
+		return nil
+	}
+	saved := readSavedSuggestion(s.dir, entry.Thread, entry.Turn)
 	if saved.Result == nil {
 		return nil
 	}
@@ -223,7 +259,7 @@ func (s *suggestionStore) reply(line []byte) {
 			if err != nil {
 				return
 			}
-			sealed := sealSuggestion(data, scope.Owner, false)
+			sealed := sealSuggestion(data, suggestionEntropy(entry.Thread, entry.Turn), false)
 			if len(sealed) == 0 {
 				return
 			}
@@ -232,7 +268,7 @@ func (s *suggestionStore) reply(line []byte) {
 			if s.pending[r.ID] != entry {
 				return
 			}
-			path := suggestionPath(s.dir, scope.Owner, entry.Thread, entry.Turn)
+			path := suggestionPath(s.dir, entry.Thread, entry.Turn)
 			dir := filepath.Dir(path)
 			if os.MkdirAll(dir, 0700) != nil {
 				return
@@ -304,11 +340,11 @@ func retrySuggestion(ctx context.Context, closed <-chan struct{}, dir, id string
 			status = value
 			continue
 		}
-		if json.Unmarshal([]byte(value), &key) != nil || key.Stamp == "" {
+		if json.Unmarshal([]byte(value), &key) != nil || key.Owner == "" || key.Stamp == "" {
 			status = "waiting"
 			continue
 		}
-		saved := readSavedSuggestion(dir, key.Owner, id, key.Turn)
+		saved := readSavedSuggestion(dir, id, key.Turn)
 		candidate := restoredCandidate(saved, key.Owner, key.Stamp)
 		if candidate == nil {
 			status = "disk-miss"

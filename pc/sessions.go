@@ -148,7 +148,7 @@ func (s *service) startParams(ctx context.Context, q request) (object, error) {
 
 var branchSuffix = regexp.MustCompile(" [(]([2-9]|[1-9][0-9]+)[)]$")
 
-// Use the account's active title index, without loading other chats' history.
+// Use the same local title index as Recent, without loading other chats' history.
 func (s *service) branchName(ctx context.Context, id string) (string, error) {
 	source, err := s.read(ctx, id)
 	if err != nil {
@@ -161,7 +161,7 @@ func (s *service) branchName(ctx context.Context, id string) (string, error) {
 	title = strings.NewReplacer("\r", " ", "\n", " ").Replace(title)
 	// Leave room under the rename limit for an ellipsis and a decimal counter.
 	base := clip(branchSuffix.ReplaceAllString(title, ""), 1000)
-	params := object{"searchTerm": base, "currentAccountOnly": true, "useStateDbOnly": true, "modelProviders": []string{}, "limit": 100}
+	params := object{"searchTerm": base, "archived": false, "useStateDbOnly": true, "modelProviders": []string{}, "limit": 100}
 	used := map[string]bool{title: true}
 	seen := map[string]bool{}
 	for {

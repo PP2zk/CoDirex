@@ -253,7 +253,7 @@ func (d *desktopPipe) readDesktopState(ctx context.Context, q editInput, enc *js
 				return
 			}
 			if result.Text == "" && result.Owner != "" && cached == "" {
-				cached = readSavedSuggestion(suggestionDir(), result.Owner, q.ID, q.TurnID).Text
+				cached = readSavedSuggestion(suggestionDir(), q.ID, q.TurnID).Text
 			}
 			if result.Text != "" {
 				cached = predictionText(result.Text)
