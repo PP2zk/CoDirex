@@ -167,8 +167,11 @@ func launchDesktop() error {
 		return err
 	}
 	defer ln.Close()
+	restart := newRestart()
+	defer os.Remove(restart.marker)
 	cmd := exec.Command(desktopAlias())
 	cmd.Env = append(os.Environ(), "DIRECT_EDIT_PIPE="+pipe)
+	restart.configure(cmd)
 	d, err := startPipedDesktop(cmd)
 	if err != nil {
 		return err
@@ -190,7 +193,7 @@ func launchDesktop() error {
 		}
 	}()
 	cmd.Wait()
-	return nil
+	return restart.finish()
 }
 
 func startPipedDesktop(cmd *exec.Cmd) (result *desktopPipe, err error) {

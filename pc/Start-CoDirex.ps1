@@ -9,7 +9,19 @@ param(
 $ErrorActionPreference = 'Stop'
 $state = Get-CoDirexDataPath
 $preference = Join-Path $state 'adapters.json'
-$package = Get-AppxPackage -Name OpenAI.Codex | Sort-Object Version -Descending | Select-Object -First 1
+$resume = $env:CODIREX_RESUME -eq '1' -and $Launch
+$update = if ($resume) { $env:CODIREX_UPDATE_ATTEMPT }
+Remove-Item Env:CODIREX_RESUME,Env:CODIREX_UPDATE_ATTEMPT -ErrorAction SilentlyContinue
+$since = [DateTime]::Now.AddSeconds(-15)
+$deadline = [DateTime]::Now.AddSeconds(90)
+do {
+    $package = Get-AppxPackage -Name OpenAI.Codex | Sort-Object Version -Descending | Select-Object -First 1
+    if (!$update) { break }
+    if ($package -and $package.Status -eq 'Ok' -and $package.PackageFamilyName -eq 'OpenAI.Codex_2p2nqsd0c76g0' -and
+        [version]$package.Version -gt [version]$env:CODIREX_SOURCE_VERSION) { break }
+    if ([DateTime]::Now -ge $deadline) { return }
+    Start-Sleep -Seconds 1
+} while ($true)
 if (!$package) { throw 'The Windows desktop package OpenAI.Codex was not found.' }
 $app = Join-Path $package.InstallLocation 'app'
 $desktop = Join-Path $app 'ChatGPT.exe'
@@ -44,7 +56,19 @@ function Assert-DesktopStopped($Instances) {
     throw "ChatGPT is already running (PID $ids). No new instance was started.`n`n$(Get-ListenerStatus)`n`nSave your work and quit ChatGPT completely before trying again."
 }
 $running = @(Get-CoDirexDesktop)
-if (!$Check -and ($ResetPairing -or !$OfferRestart)) { Assert-DesktopStopped $running }
+if ($resume) {
+    $OfferRestart = $false
+    if ($update) {
+        while (!$running.Count -and [DateTime]::Now -lt $deadline) {
+            Start-Sleep -Seconds 1
+            $running = @(Get-CoDirexDesktop)
+        }
+        if (!(Test-CoDirexUpdateHost $running $desktop $update $since)) { return }
+    } elseif ($running.Count) { return }
+    for ($i=0; $i -lt 40 -and @(Get-DirectServer).Count; $i++) { Start-Sleep -Milliseconds 250 }
+    if (@(Get-DirectServer).Count) { return }
+}
+if (!$update -and !$Check -and ($ResetPairing -or !$OfferRestart)) { Assert-DesktopStopped $running }
 $preferences = Get-AdapterPreference $preference
 $selection = $preferences.Default
 $ips = @(Get-NetIPAddress -AddressFamily IPv4 -AddressState Preferred | Sort-Object InterfaceIndex)
@@ -58,10 +82,12 @@ if ($Address) {
 }
 $bundledHash = (Get-FileHash -LiteralPath (Join-Path $app 'resources\codex.exe') -Algorithm SHA256).Hash
 $bin = Join-Path $env:LOCALAPPDATA 'OpenAI\Codex\bin'
-$core = Get-ChildItem -LiteralPath $bin -Directory | Sort-Object LastWriteTime -Descending |
-    ForEach-Object { Join-Path $_.FullName 'codex.exe' } |
-    Where-Object { (Test-Path -LiteralPath $_ -PathType Leaf) -and (Get-FileHash -LiteralPath $_ -Algorithm SHA256).Hash -eq $bundledHash } |
-    Select-Object -First 1
+do {
+    $core = Get-CoDirexMatchingCore $bin $bundledHash
+    if (!$update -or $core) { break }
+    if ([DateTime]::Now -ge $deadline) { return }
+    Start-Sleep -Seconds 2
+} while ($true)
 if (!$core) { throw 'Open the desktop app normally once to prepare the matching Codex CLI, then quit and retry.' }
 $bridge = Join-Path $AppFolder 'CoDirex.exe'
 foreach ($path in @($desktop, $core, $bridge, $aliasPath)) {
@@ -84,7 +110,21 @@ if (Test-Path -LiteralPath $pending -PathType Leaf) {
 }
 if (!$Check -and !$ResetPairing) {
     if ($env:CODEX_APP_SERVER_WS_URL) { throw 'A custom desktop WebSocket server is configured. CoDirex needs the local desktop CLI.' }
-    if ($running.Count) {
+    if ($update) {
+        if (!$addresses.Count -or [DateTime]::Now -ge $deadline) { return }
+        # Wait for Electron to register its restart preference, even if the CLI was cached.
+        while (![CoDirexUpdate]::Registered($running[0].ProcessId)) {
+            if ([DateTime]::Now -ge $deadline) { return }
+            Start-Sleep -Milliseconds 500
+        }
+        $current = @(Get-CoDirexDesktop)
+        if (!(Test-CoDirexUpdateHost $current $desktop $update $since) -or
+            $current[0].ProcessId -ne $running[0].ProcessId -or $current[0].CreationDate -ne $running[0].CreationDate -or
+            @(Get-DirectServer).Count -or @(Get-NetTCPConnection -State Listen | Where-Object LocalPort -eq $Port).Count) { return }
+        if (!(Exit-CoDirexUpdateHost $current[0] $state $update)) { return }
+        $running = @(Get-CoDirexDesktop)
+        Assert-DesktopStopped $running
+    } elseif ($running.Count) {
         if (!$addresses.Count) { throw 'ChatGPT is already running. Select a trusted network in CoDirex settings before restarting.' }
         if (!(Request-CoDirexExit $running (Get-ListenerStatus))) { return }
         $running = @(Get-CoDirexDesktop)
@@ -170,16 +210,30 @@ $start.EnvironmentVariables['CODEX_CLI_PATH'] = $bridge
 $start.EnvironmentVariables['DIRECT_REAL_CLI'] = $core
 $start.EnvironmentVariables['DIRECT_BIND'] = $endpoint
 $start.EnvironmentVariables['DIRECT_STATUS'] = $status
+$start.EnvironmentVariables['CODIREX_SOURCE_VERSION'] = $package.Version.ToString()
+$start.EnvironmentVariables['CODIREX_ADDRESS'] = [string]$Address
+$start.EnvironmentVariables['CODIREX_PORT'] = [string]$Port
 Assert-DesktopStopped @(Get-CoDirexDesktop)
 Write-Output "Starting the desktop app ..."
 $process = [System.Diagnostics.Process]::Start($start)
 for ($n=0; $n -lt 180; $n++) {
     Start-Sleep -Milliseconds 250
+    # A policy change can request a relaunch before the bridge is ready.
+    if ($process.HasExited -and $process.ExitCode -eq 23) { return }
     if (Test-Path -LiteralPath $status -PathType Leaf) {
         $message = (Get-Content -LiteralPath $status -Raw -Encoding UTF8)
         if (!$message) { continue }
         Remove-Item -LiteralPath $status
         if ($message.Trim() -ne "Ready at $endpoint") { throw $message }
+        if ($update) {
+            $listeners = @(Get-NetTCPConnection -State Listen | Where-Object LocalPort -eq $Port)
+            $servers = @(Get-DirectServer | Where-Object ExecutablePath -eq $bridge)
+            foreach ($ip in $addresses) {
+                if (!($listeners | Where-Object { $_.LocalAddress -eq $ip -and $_.OwningProcess -in $servers.ProcessId })) {
+                    throw "CoDirex could not verify its listener on $ip after the update."
+                }
+            }
+        }
         Write-Output "Ready. Listening on port $Port. Run CoDirexLauncher.exe -Check for details."
         return
     }

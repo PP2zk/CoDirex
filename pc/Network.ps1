@@ -143,6 +143,17 @@ function Confirm-CoDirexExit($Message) {
         'YesNo', 'Warning', 'Button2') -eq 'Yes'
 }
 
+function Assert-CoDirexProcess($process, $instance) {
+    $null = $process.Handle
+    $owner = (Invoke-CimMethod -InputObject $instance -MethodName GetOwnerSid).Sid
+    if (!$owner -or $owner -ne [Security.Principal.WindowsIdentity]::GetCurrent().User.Value -or
+        $process.SessionId -ne [Diagnostics.Process]::GetCurrentProcess().SessionId -or
+        $process.Path -ne $instance.ExecutablePath -or
+        [Math]::Abs(($process.StartTime - $instance.CreationDate).Ticks) -ge 10) {
+        throw 'The desktop process changed or could not be verified. Please retry.'
+    }
+}
+
 function Request-CoDirexExit($Instances, $Status) {
     $ids = ($Instances.ProcessId | Sort-Object) -join ', '
     if (!(Confirm-CoDirexExit "ChatGPT is already running (PID $ids).`n`n$Status`n`nQuit all listed instances and restart ChatGPT with CoDirex? Active tasks may stop. Save your work first.")) { return $false }
@@ -153,14 +164,7 @@ function Request-CoDirexExit($Instances, $Status) {
             $process = [Diagnostics.Process]::GetProcessById($instance.ProcessId)
             $targets += $process
             # Pin the process handle across both prompts, including a possible PID reuse.
-            $null = $process.Handle
-            $owner = (Invoke-CimMethod -InputObject $instance -MethodName GetOwnerSid).Sid
-            if (!$owner -or $owner -ne [Security.Principal.WindowsIdentity]::GetCurrent().User.Value -or
-                $process.SessionId -ne [Diagnostics.Process]::GetCurrentProcess().SessionId -or
-                $process.Path -ne $instance.ExecutablePath -or
-                [Math]::Abs(($process.StartTime - $instance.CreationDate).Ticks) -ge 10) {
-                throw 'The desktop process changed or could not be verified. Please retry.'
-            }
+            Assert-CoDirexProcess $process $instance
         }
         foreach ($process in $targets) {
             if (!$process.HasExited) { [void]$process.CloseMainWindow() }
@@ -178,4 +182,40 @@ function Request-CoDirexExit($Instances, $Status) {
     } finally {
         foreach ($process in $targets) { $process.Dispose() }
     }
+}
+
+# Only the package relaunch carrying this launch's exact update token is eligible.
+function Test-CoDirexUpdateHost($Hosts, $Path, $Attempt, $Since) {
+    if ($Hosts.Count -ne 1 -or $Attempt -notmatch '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$') { return $false }
+    $item = $Hosts[0]
+    $token = [regex]::Escape("--codex-update-attempt=$Attempt")
+    return $item.ExecutablePath -eq $Path -and $item.CreationDate -ge $Since -and
+        $item.CommandLine -match "(?:^|\s)""?$token""?(?:\s|$)"
+}
+
+function Get-CoDirexMatchingCore($Bin, $Hash) {
+    if (!(Test-Path -LiteralPath $Bin -PathType Container)) { return }
+    foreach ($dir in (Get-ChildItem -LiteralPath $Bin -Directory | Sort-Object LastWriteTime -Descending)) {
+        $path = Join-Path $dir.FullName 'codex.exe'
+        # Desktop may still be writing or replacing its cache during first launch.
+        try {
+            if ((Get-FileHash -LiteralPath $path -Algorithm SHA256 -ErrorAction Stop).Hash -eq $Hash) { return $path }
+        } catch [IO.IOException] { continue }
+        catch [System.Management.Automation.ItemNotFoundException] { continue }
+        catch {
+            if ($_.FullyQualifiedErrorId -notlike 'FileReadError,*') { throw }
+        }
+    }
+}
+
+function Exit-CoDirexUpdateHost($Instance, $State, $Attempt) {
+    $process = [Diagnostics.Process]::GetProcessById($Instance.ProcessId)
+    try {
+        Assert-CoDirexProcess $process $Instance
+        # The launcher mutex serializes recovery. Persist the claim before signalling.
+        $claim = Join-Path $State 'last-update-attempt.txt'
+        if ((Test-Path -LiteralPath $claim) -and (Get-Content -LiteralPath $claim -Raw).Trim() -eq $Attempt) { return $false }
+        Set-Content -LiteralPath $claim -Value $Attempt -Encoding ASCII
+        return [CoDirexUpdate]::RequestExit($process)
+    } finally { $process.Dispose() }
 }

@@ -9,6 +9,45 @@ using System.Windows.Forms;
 
 [assembly: AssemblyTitle("ChatGPT with CoDirex")]
 
+// Register only the verified Electron host, never files, services or a process tree.
+public static class CoDirexUpdate {
+    [StructLayout(LayoutKind.Sequential, Pack = 4)]
+    struct UniqueProcess { public int Id; public long Created; }
+
+    [DllImport("rstrtmgr.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    static extern int RmStartSession(out uint session, int flags, System.Text.StringBuilder key);
+    [DllImport("rstrtmgr.dll")]
+    static extern int RmEndSession(uint session);
+    [DllImport("rstrtmgr.dll")]
+    static extern int RmRegisterResources(uint session, int files, IntPtr paths, int count,
+        ref UniqueProcess process, int services, IntPtr names);
+    [DllImport("rstrtmgr.dll")]
+    static extern int RmShutdown(uint session, int flags, IntPtr callback);
+
+    [DllImport("kernel32.dll", ExactSpelling = true)]
+    static extern int GetApplicationRestartSettings(IntPtr process, System.Text.StringBuilder args,
+        ref uint size, out uint flags);
+
+    public static bool Registered(int pid) {
+        using (var process = System.Diagnostics.Process.GetProcessById(pid)) {
+            uint size = 2048, flags;
+            return GetApplicationRestartSettings(process.Handle, new System.Text.StringBuilder((int)size),
+                ref size, out flags) == 0;
+        }
+    }
+
+    public static bool RequestExit(System.Diagnostics.Process process) {
+        var target = new UniqueProcess { Id = process.Id, Created = process.StartTime.ToFileTimeUtc() };
+        uint session;
+        if (RmStartSession(out session, 0, new System.Text.StringBuilder(33)) != 0) return false;
+        try {
+            if (RmRegisterResources(session, 0, IntPtr.Zero, 1, ref target, 0, IntPtr.Zero) != 0) return false;
+            const int ShutdownOnlyRegistered = 0x10; // Never RmForceShutdown or RmRestart.
+            return RmShutdown(session, ShutdownOnlyRegistered, IntPtr.Zero) == 0 && process.WaitForExit(15000);
+        } finally { RmEndSession(session); }
+    }
+}
+
 internal static class Launcher {
     [DllImport("kernel32.dll")]
     static extern IntPtr GetStdHandle(int handle);
@@ -22,6 +61,16 @@ internal static class Launcher {
         if (Redirected()) Console.WriteLine(text);
         else MessageBox.Show(text, "CoDirex", MessageBoxButtons.OK,
             error ? MessageBoxIcon.Warning : MessageBoxIcon.Information);
+    }
+
+    static Mutex LaunchGate(bool resume, out bool first) {
+        // The previous launcher can still be draining its startup loop.
+        for (int i = 0; ; i++) {
+            var gate = new Mutex(false, @"Local\CoDirex.DesktopLaunch", out first);
+            if (first || !resume || i >= 50) return gate;
+            gate.Dispose();
+            Thread.Sleep(100);
+        }
     }
 
     [STAThread]
@@ -63,7 +112,7 @@ internal static class Launcher {
             // Run only embedded resources. Arguments are bound as data, never parsed as code.
             bool first = true;
             using (var launch = (mode == null || mode == "-launch")
-                ? new Mutex(false, @"Local\CoDirex.DesktopLaunch", out first) : null)
+                ? LaunchGate(Environment.GetEnvironmentVariable("CODIREX_RESUME") == "1", out first) : null)
             using (var runspace = RunspaceFactory.CreateRunspace(InitialSessionState.CreateDefault2()))
             using (var ps = PowerShell.Create()) {
                 if (!first) throw new InvalidOperationException("CoDirex is already starting ChatGPT. Please wait.");

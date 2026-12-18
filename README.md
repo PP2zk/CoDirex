@@ -52,6 +52,7 @@ For new chats, **Computer default** follows the desktop account's saved local pe
 - The launcher uses privileged local debugging pipes to integrate with the running desktop UI. It can change history loading, effort labels, activity titles and reply suggestions. Start ChatGPT normally after quitting the integrated instance to run without these changes.
 - The PC displays the phone model and a short pairing ID. Android sends a model label and a per-PC identifier derived from the app package, Android ID and PC certificate. Open the chat list once after updating both devices to register an existing pairing. Reinstalling the same signed app in the same Android profile normally preserves this identifier. A fresh PIN approval replaces the matching login. Unmatched older entries stay separate.
 - Local state under `%LOCALAPPDATA%\CoDirex` can include uploaded files, previews and encrypted suggestion data. Unpairing does not erase previously transferred files. To revoke a phone, select it in **CoDirex Settings → Paired devices → Unpair**.
+- **Desktop restarts.** When ChatGPT hands a restart to CoDirex, the launcher reconnects it automatically. After a Windows Store update, you may see ChatGPT open twice. CoDirex checks the update ID and the new installation, then asks the matching instance to exit normally once so it can reopen with phone access. If access stays offline, save your work, quit ChatGPT and reopen **ChatGPT with CoDirex**.
 - For updates, quit the integrated desktop app and replace files in place. Install the new APK over the same signed package. Other application IDs require separate pairing.
 
 ## Build and test
@@ -62,6 +63,7 @@ On Windows x64, install Go 1.26, GNU windres for MinGW x64 and the .NET Framewor
 cd pc
 .\Build-CoDirex.ps1
 .\Test-Network.ps1
+powershell.exe -NoProfile -File .\Test-Update.ps1
 .\Test-PairWindow.ps1
 node --test *.test.cjs
 $env:DIRECT_TEST_EXE = (Resolve-Path ../dist/CoDirex.exe).Path

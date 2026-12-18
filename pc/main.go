@@ -388,6 +388,10 @@ func run(real string, args []string, addr string) error {
 	os.Unsetenv("DIRECT_REAL_CLI")
 	os.Unsetenv("DIRECT_BIND")
 	os.Unsetenv("DIRECT_STATUS")
+	os.Unsetenv("CODEX_ELECTRON_DEV_RELAUNCH_MARKER_PATH")
+	os.Unsetenv("CODIREX_SOURCE_VERSION")
+	os.Unsetenv("CODIREX_ADDRESS")
+	os.Unsetenv("CODIREX_PORT")
 	editPipe := os.Getenv("DIRECT_EDIT_PIPE")
 	os.Unsetenv("DIRECT_EDIT_PIPE")
 	disableHistory := os.Getenv("CODIREX_DESKTOP_HISTORY") == "off"
@@ -473,6 +477,9 @@ func main() {
 	if len(os.Args) == 2 && os.Args[1] == "--codirex-desktop" {
 		statusFile = os.Getenv("DIRECT_STATUS")
 		if err := launchDesktop(); err != nil {
+			if err == errRelaunched {
+				os.Exit(23)
+			}
 			report("Desktop launcher: " + err.Error())
 			os.Exit(1)
 		}
