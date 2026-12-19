@@ -2346,6 +2346,15 @@ public final class MainActivity extends Ui {
         Map<String,String> activityOwners=Collections.emptyMap();
 
         final Map<JSONObject,List<JSONObject>> strips=new IdentityHashMap<>();
+        void activityCaption(LinearLayout wrap,int i,String title,boolean live,int bottom) {
+            TextView caption=live?new ProgressLine(MainActivity.this,title)
+                :label(title,14,MUTED,false);
+            caption.setMaxLines(1);
+            caption.setEllipsize(TextUtils.TruncateAt.END);
+            int above=i>0 && "tool".equals(rows.data.get(i-1).optString("role"))?10:0;
+            caption.setPadding(dp(2),dp(above),dp(2),dp(bottom));
+            fill(wrap,caption);
+        }
         void rebuildRows() {
             List<JSONObject> grouped=TurnActivity.galleries(history,strips);
             List<JSONObject> visible=TurnActivity.visible(grouped,openActivity,activityOwners);
@@ -2438,15 +2447,9 @@ public final class MainActivity extends Ui {
                         List<JSONObject> batch=tools.get(key);
                         boolean labelled=!msg.optString("activityGroup").isEmpty();
                         if (labelled) {
-                            boolean current=activity.ownsGroup(msg,batch);
+                            boolean current=!msg.optBoolean("browserComplete") && activity.ownsGroup(msg,batch);
                             String title=msg.optString(current?"activitySummary":"activityPast");
-                            TextView caption=current && !activity.paused()?new ProgressLine(MainActivity.this,title)
-                                :label(title,14,MUTED,false);
-                            caption.setMaxLines(1);
-                            caption.setEllipsize(TextUtils.TruncateAt.END);
-                            int above=i>0 && "tool".equals(getItem(i-1).optString("role"))?10:0;
-                            caption.setPadding(dp(2),dp(above),dp(2),dp(16));
-                            fill(wrap,caption);
+                            activityCaption(wrap,i,title,current && !activity.paused(),16);
                         }
                         if (batch==null) toolRow(wrap,msg);
                         else {
@@ -2470,6 +2473,11 @@ public final class MainActivity extends Ui {
                         padding(wrap,8,10); fill(wrap,label(text,14,RED,false));
                     }
                     default -> {
+                        if ("assistant".equals(role) && msg.optBoolean("browserComplete")) {
+                            wrap.setPadding(dp(6),dp(2),dp(6),dp(beforeUser?MESSAGE_EDGE_DP:2));
+                            activityCaption(wrap,i,text,false,2);
+                            break;
+                        }
                         boolean directReply=i>0 && "assistant".equals(role) && "user".equals(getItem(i-1).optString("role"));
                         wrap.setPadding(dp(8),dp(directReply?REPLY_TOP_DP:MESSAGE_EDGE_DP),dp(8),dp(MESSAGE_EDGE_DP));
                         markdown.render(wrap,text,target->{
@@ -3280,6 +3288,7 @@ public final class MainActivity extends Ui {
                         prior.optBoolean("streaming")!=m.optBoolean("streaming") ||
                         !prior.optString("toolStatus").equals(m.optString("toolStatus")) ||
                         prior.optBoolean("toolFailed")!=m.optBoolean("toolFailed") ||
+                        prior.optBoolean("browserComplete")!=m.optBoolean("browserComplete") ||
                         !prior.optString("activityGroup").equals(m.optString("activityGroup")) ||
                         !prior.optString("activityPast").equals(m.optString("activityPast")) ||
                         !prior.optString("activitySummary").equals(m.optString("activitySummary")) ||

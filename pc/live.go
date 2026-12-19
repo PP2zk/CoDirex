@@ -126,7 +126,7 @@ func (a api) liveSocket(parent context.Context, c *websocket.Conn, b *broker, to
 					if snapshot == nil {
 						snapshot = time.After(0)
 					}
-				} else if p != sent && p.text != "" {
+				} else if p != sent && p.text != "" && !pendingBrowserMarker(p.text) {
 					sent = p
 					frame = object{"partial": p.message(), "turn": head}
 				}

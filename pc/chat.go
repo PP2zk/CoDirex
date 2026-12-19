@@ -234,7 +234,7 @@ type item struct {
 	Error                                                  json.RawMessage
 	Path                                                   string
 	ContentItems, Output, Result                           json.RawMessage
-	Phase                                                  string
+	Phase, Server, Namespace                               string
 	Questions                                              []asyncQuestion
 	ID, ClientID, Type, Text, Tool, Status, Command, Query string
 	Content, Action                                        json.RawMessage
@@ -356,6 +356,16 @@ func (i item) display(limit int) object {
 		return nil
 	}
 	m := object{"id": i.ID, "role": role, "text": clip(text, limit)}
+	if i.Type == "agentMessage" && i.Phase == "commentary" && len(text) <= limit {
+		if title := browserHeadline(text); title != "" {
+			m["text"] = title
+			m["browserComplete"] = true
+		}
+	}
+	if (i.Type == "mcpToolCall" && (i.Server == "cua_repl" || i.Server == "mcp__cua_repl")) ||
+		(i.Type == "dynamicToolCall" && (i.Namespace == "mcp__cua_repl" || i.Tool == "mcp__cua_repl__js")) {
+		m["browserCall"] = true
+	}
 	if len(replies) > 0 && len(text) <= limit {
 		m["questionReplies"] = replies
 	}
@@ -654,8 +664,15 @@ func (s *service) chatSnapshot(ctx context.Context, q request, single bool, send
 					rows[len(part)-1-i] = m
 				}
 				markFinal(rows, tr)
+				if delta := s.live(q.ID, tr.ID); delta != nil {
+					for _, m := range rows {
+						if m["role"] == "assistant" && m["id"] == delta["id"] {
+							m["streaming"] = true
+						}
+					}
+				}
 				s.activities.attach(q.ID, rows)
-				frame["messages"] = rows
+				frame["messages"] = browserCaptions(rows)
 				frame["previewOnly"] = true
 				frame["nextCursor"] = turns.NextCursor
 				if b, ok := s.rpc.(*broker); ok {
@@ -728,7 +745,7 @@ func (s *service) chatSnapshot(ctx context.Context, q request, single bool, send
 		}
 	}
 	s.activities.attach(q.ID, msgs)
-	view["messages"] = msgs
+	view["messages"] = browserCaptions(msgs)
 	view["nextCursor"] = turns.NextCursor
 	return view, nil
 }

@@ -72,7 +72,7 @@ final class ChatState {
         while (tail!=null && "media".equals(tail.optString("role")) && turn.equals(tail.optString("sourceTurn")))
             tail=items.optJSONObject(--end);
         if (focus.isEmpty() && tail!=null && turn.equals(tail.optString("sourceTurn"))
-                && "tool".equals(tail.optString("role")) && !tail.optString("activityGroup").isEmpty()) {
+                && !tail.optBoolean("browserComplete") && "tool".equals(tail.optString("role")) && !tail.optString("activityGroup").isEmpty()) {
             focus=tail.optString("id");
         }
         return new Activity(focus,paused,false,!paused && focus.isEmpty());
@@ -82,7 +82,7 @@ final class ChatState {
         for (int i=messages==null?-1:messages.length()-1;i>=0;i--) {
             JSONObject m=messages.optJSONObject(i);
             if (m!=null && turn.equals(m.optString("sourceTurn")) && "tool".equals(m.optString("role"))
-                && !failed(m) && "inProgress".equals(m.optString("toolStatus"))) return m.optString("id");
+                && !m.optBoolean("browserComplete") && !failed(m) && "inProgress".equals(m.optString("toolStatus"))) return m.optString("id");
         }
         return "";
     }

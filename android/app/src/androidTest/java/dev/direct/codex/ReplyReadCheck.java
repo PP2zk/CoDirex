@@ -858,6 +858,21 @@ final class ReplyReadCheck {
                             "caption and footer "+state+" desktop="+desktopLive);
                     }
                 }
+                String headline="Checked Chrome connection availability";
+                for (String role:List.of("tool","assistant")) {
+                    var marker=new JSONObject().put("role",role).put("sourceTurn","browser").put("id","browser")
+                        .put("browserComplete",true).put("text",role.equals("tool")?"js":headline);
+                    if (role.equals("tool")) marker.put("activityGroup","browser:id").put("activityPast",headline);
+                    history.add(marker);
+                    refresh.invoke(chat,new JSONObject().put("turnId","browser").put("status","active")
+                        .put("messages",new org.json.JSONArray().put(marker)));
+                    rebuild.invoke(chat);
+                    var display=(android.view.ViewGroup)timeline.getView(timeline.getCount()-1,null,queued);
+                    var caption=(TextView)display.getChildAt(0);
+                    check(!(caption instanceof ProgressLine) && headline.contentEquals(caption.getText())
+                        && display.getChildCount()==(role.equals("tool")?2:1),"browser completion "+role);
+                    history.remove(history.size()-1);
+                }
                 var rawTool=new JSONObject().put("role","tool").put("id","raw").put("sourceTurn","now").put("toolStatus","inProgress");
                 var rawPage=new JSONObject().put("turnId","now").put("status","active").put("messages",new org.json.JSONArray().put(rawTool));
                 check(ChatState.activity(rawPage).running(rawTool) && !ChatState.activity(rawPage).footer(),"unlabelled tool");

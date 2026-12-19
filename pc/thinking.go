@@ -54,7 +54,7 @@ func (h *activityHint) observe(i item) {
 	switch i.Type {
 	case "agentMessage":
 		h.stopped = true
-		if i.Phase == "commentary" {
+		if i.Phase == "commentary" && browserHeadline(i.Text) == "" {
 			r := []rune(strings.TrimSpace(i.Text))
 			if len(r) > 320 {
 				r = r[len(r)-320:]

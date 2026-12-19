@@ -125,6 +125,9 @@ public final class Smoke {
             var live=ChatState.activity(page);
             if (!live.ownsGroup(first,calls) || live.footer()) throw new AssertionError("lost retry caption");
         }
+        retry.put("browserComplete",true);
+        if (ChatState.activity(page).ownsGroup(first,calls)) throw new AssertionError("browser caption revived");
+        retry.remove("browserComplete");
         page.put("status","waitingOnApproval");
         var paused=ChatState.activity(page);
         if (!paused.ownsGroup(first,calls) || !paused.paused() || paused.footer()) throw new AssertionError("approval");
