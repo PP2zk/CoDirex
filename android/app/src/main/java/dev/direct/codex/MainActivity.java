@@ -33,7 +33,7 @@ public final class MainActivity extends Ui {
         final Map<String,String> drafts=new HashMap<>();
         final Map<String,String> providers=new HashMap<>();
         final Map<String,ModelPicker.Choice> settings=new HashMap<>();
-        final Map<String,LinkedHashMap<String,PendingSteer>> steers=new HashMap<>();
+        final Map<String,LinkedHashMap<String,PendingMessage>> pendingMessages=new HashMap<>();
         final Map<String,ArrayList<Attachment>> selections=new HashMap<>();
     }
     private final Map<String,Workspace> workspaces=new HashMap<>();
@@ -1084,7 +1084,10 @@ public final class MainActivity extends Ui {
                         threads.rows.notifyDataSetChanged();
                         if(current instanceof Chat c && c.id.equals(id)) c.heading.setText(text);
                     } else if(current==owner) {
-                        show(new Chat(result));
+                        Chat created=new Chat(result);
+                        if (action.equals("create") && !result.has("warning"))
+                            created.showPendingMessage(requestId,"",text,selected);
+                        show(created);
                         return;
                     } else toast("Chat created. Check Recent chats.");
                     if(current==threads) threads.reconnect(false);
@@ -1611,7 +1614,7 @@ public final class MainActivity extends Ui {
                         if (edit!=null) edit.dialog.dismiss();
                         if (current!=chat || pc!=host) return;
                         if (action.equals("steer")) {
-                            chat.showSteer(result.optString("steerId"),turn,text,Collections.emptyList());
+                            chat.showPendingMessage(result.optString("steerId"),turn,text,Collections.emptyList());
                         }
                         if (read) queueDialog(chat,item,result,turn);
                         else if (!chat.sending && (!action.equals("steer") || !chat.subscribed())) chat.refresh();
@@ -1730,7 +1733,7 @@ public final class MainActivity extends Ui {
         }
     }
 
-    private record PendingSteer(JSONObject row,List<Attachment> files) {}
+    private record PendingMessage(JSONObject row,List<Attachment> files) {}
 
     private class Chat extends PagedScreen {
         final Markdown markdown=new Markdown(MainActivity.this);
@@ -1738,18 +1741,22 @@ public final class MainActivity extends Ui {
         boolean following=true, scrolling;
         int alignmentPasses;
         final FollowUps followUps = new FollowUps(this);
-        final LinkedHashMap<String,PendingSteer> steers;
+        final LinkedHashMap<String,PendingMessage> pendingMessages;
 
-        void steerAccepted(String client,String expected,String text,List<Attachment> attached) {
+        void messageAccepted(String client,String expected,String text,List<Attachment> attached) {
             sending=false;
-            showSteer(client,expected,text,attached);
+            showPendingMessage(client,expected,text,attached);
+            if (expected.isEmpty()) {
+                submitted();
+                return;
+            }
             buttons();
             if (current!=this) return;
             if (!subscribed() || !online) later(150);
             else historyStep();
         }
 
-        void showSteer(String client,String expected,String text,List<Attachment> attached) {
+        void showPendingMessage(String client,String expected,String text,List<Attachment> attached) {
             if (client.isEmpty()) return;
             // Project an ordinary user bubble without changing the server history or its cursor.
             Map<String,String> fields=new HashMap<>();
@@ -1757,29 +1764,35 @@ public final class MainActivity extends Ui {
             fields.put("sourceTurn",expected);
             fields.put("text",text);
             fields.put("id","pending:"+client);
-            fields.put("pendingSteer",client);
+            fields.put("pendingMessage",client);
             JSONObject row=new JSONObject(fields);
-            steers.put(client,new PendingSteer(row,attached));
-            refreshSteers();
+            pendingMessages.put(client,new PendingMessage(row,attached));
+            refreshPendingMessages();
         }
 
-        void refreshSteers() {
+        void refreshPendingMessages() {
             rebuildRows();
             rows.notifyDataSetChanged();
             if (following && !scrolling) list.setSelection(list.getCount()-1);
         }
 
-        void projectSteers() {
-            if (steers.isEmpty()) return;
+        void projectPendingMessages() {
+            if (pendingMessages.isEmpty()) return;
             for (JSONObject row:history) {
                 if (!"user".equals(row.optString("role"))) continue;
                 String client=row.optString("clientId");
-                PendingSteer pending=steers.get(client);
-                if (pending!=null && pending.row().optString("sourceTurn").equals(row.optString("sourceTurn")))
-                    steers.remove(client);
+                PendingMessage pending=pendingMessages.get(client);
+                if (pending!=null && (pending.row().optString("sourceTurn").isEmpty() ||
+                        pending.row().optString("sourceTurn").equals(row.optString("sourceTurn"))))
+                    pendingMessages.remove(client);
             }
-            for (PendingSteer pending:steers.values()) {
+            for (PendingMessage pending:pendingMessages.values()) {
                 String source=pending.row().optString("sourceTurn");
+                // A new turn has no ID at send time. Its client ID survives compaction.
+                if (source.isEmpty()) {
+                    rows.data.add(pending.row());
+                    continue;
+                }
                 int at=rows.data.size();
                 while (at>0 && !source.equals(rows.data.get(at-1).optString("sourceTurn"))) at--;
                 if (at>0 || source.equals(turn)) rows.data.add(at==0?rows.data.size():at,pending.row());
@@ -2426,7 +2439,7 @@ public final class MainActivity extends Ui {
                     tools.put(id,batch);
                 }
             }
-            projectSteers();
+            projectPendingMessages();
         }
         static final int REPLY_TOP_DP=2, MESSAGE_EDGE_DP=12;
         final Rows rows = new Rows() {
@@ -2480,7 +2493,7 @@ public final class MainActivity extends Ui {
                         while (end>0 && (Character.isWhitespace(text.charAt(end-1)) || Character.isSpaceChar(text.charAt(end-1)))) end--;
                         boolean hasBubble=reply!=null || end>0;
                         JSONArray attachments=msg.optJSONArray("attachments");
-                        PendingSteer pending=steers.get(msg.optString("pendingSteer"));
+                        PendingMessage pending=pendingMessages.get(msg.optString("pendingMessage"));
                         boolean localFiles=pending!=null && !pending.files().isEmpty();
                         if (localFiles) {
                             LinearLayout strip=attachmentRow(wrap);
@@ -2562,7 +2575,7 @@ public final class MainActivity extends Ui {
             super("Load earlier messages");
             id=creating?"newChat":summary.optString("id");
             if(creating) {mode="idle";online=true;videoFrames=true;}
-            steers=workspace.steers.computeIfAbsent(id,key->new LinkedHashMap<>());
+            pendingMessages=workspace.pendingMessages.computeIfAbsent(id,key->new LinkedHashMap<>());
             files=selections.computeIfAbsent(id,key->new ArrayList<>());
             LinearLayout top=fill(body,box(true)); padding(top,6,8);
             top.addView(icon("back","Recent chats",TEXT,MainActivity.this::back));
@@ -2787,12 +2800,12 @@ public final class MainActivity extends Ui {
             LinearLayout bar=fill(wrap,box(true));
             if (!user) wrap.setTag(new ReplyFooter(msg.optString("sourceTurn"),bar));
             bar.setGravity(Gravity.CENTER_VERTICAL | (user?Gravity.END:Gravity.START));
-            if (msg.has("pendingSteer")) {
-                boolean active=turn.equals(msg.optString("sourceTurn"));
+            if (msg.has("pendingMessage")) {
+                boolean active=msg.optString("sourceTurn").isEmpty() || turn.equals(msg.optString("sourceTurn"));
                 add(bar,single(active?"Pending":"Unconfirmed",12,MUTED,false),WRAP,dp(42),0);
                 if (!active) add(bar,icon("clear","Dismiss unconfirmed message",MUTED,()->{
-                    steers.remove(msg.optString("pendingSteer"));
-                    refreshSteers();
+                    pendingMessages.remove(msg.optString("pendingMessage"));
+                    refreshPendingMessages();
                 }),dp(42),dp(42),0);
                 if (msg.optString("text").isEmpty()) return;
             }
@@ -3054,8 +3067,8 @@ public final class MainActivity extends Ui {
                         if (current==null || pc!=host) return;
                         if (!action.equals("edit") && !text.isEmpty() && draft.getText().toString().equals(text)) draft.setText("");
                         if (!action.equals("edit") && !selected.isEmpty()) {files.removeAll(selected);showFiles();}
-                        if (steering) {
-                            steerAccepted(result.optString("steerId"),expected,text,selected);
+                        if (steering || action.equals("send")) {
+                            messageAccepted(steering?result.optString("steerId"):requestId,steering?expected:"",text,selected);
                             return;
                         }
                         if (action.equals("stop")) stopping=expected;

@@ -691,9 +691,7 @@ final class ReplyReadCheck {
                 check(actions.isEmpty(),"no edit during active turn");
             });
             FutureTask<EditText> compose=new FutureTask<>(()->{
-                Method status=MainActivity.class.getDeclaredMethod("status",String.class);
-                status.setAccessible(true);
-                String idle=(String)status.invoke(ui,"notLoaded");
+                String idle=ChatState.status("notLoaded");
                 check("Idle".equals(idle),"saved chat status");
                 ((TextView)field(chat,"subtitle").get(chat)).setText(idle);
                 field(chat,"scrolling").setBoolean(chat,true);
@@ -848,7 +846,7 @@ final class ReplyReadCheck {
                 var history=(List<JSONObject>)field(chat,"history").get(chat);
                 BaseAdapter timeline=(BaseAdapter)field(chat,"rows").get(chat);
                 int original=history.size();
-                Method accepted=chat.getClass().getDeclaredMethod("steerAccepted",String.class,String.class,String.class,List.class);
+                Method accepted=chat.getClass().getDeclaredMethod("messageAccepted",String.class,String.class,String.class,List.class);
                 accepted.setAccessible(true);
                 Method render=chat.getClass().getDeclaredMethod("rebuildRows");
                 render.setAccessible(true);
@@ -856,12 +854,28 @@ final class ReplyReadCheck {
                 String turn="auto-compact";
                 field(chat,"turn").set(chat,turn);
                 int beforeSteer=timeline.getCount();
+                field(chat,"turn").set(chat,"");
+                accepted.invoke(chat,"send-id","","same",List.of(new Attachment("notes.bin",120,null)));
+                var sent=(LinearLayout)timeline.getView(beforeSteer,null,new ListView(ui));
+                check(sent.getChildAt(0) instanceof HorizontalScrollView,"missing local file strip during send");
+                check(timeline.getCount()==beforeSteer+1 && history.size()==original,"send before turn ID");
+                field(chat,"turn").set(chat,turn);
+                render.invoke(chat);
+                check("send-id".equals(((JSONObject)timeline.getItem(beforeSteer)).optString("pendingMessage")),"send lost during compaction");
+                history.add(new JSONObject().put("role","user").put("sourceTurn",turn).put("clientId","other").put("text","same"));
+                render.invoke(chat);
+                check(timeline.getCount()==beforeSteer+2,"unrelated identical message consumed send");
+                history.add(new JSONObject().put("role","user").put("sourceTurn",turn).put("clientId","send-id").put("text","same"));
+                render.invoke(chat);
+                check(timeline.getCount()==beforeSteer+2 && ((Map<?,?>)field(chat,"pendingMessages").get(chat)).isEmpty(),"send echo duplicated");
+                history.subList(original,history.size()).clear();
+                render.invoke(chat);
                 for (String id:List.of("one","two")) {
                     field(chat,"sending").setBoolean(chat,true);
                     accepted.invoke(chat,id,turn,"same",List.of());
                     check(!field(chat,"sending").getBoolean(chat),"steer ack frees composer");
                     int last=timeline.getCount()-1;
-                    check(id.equals(((JSONObject)timeline.getItem(last)).optString("pendingSteer")),"inline steer order");
+                    check(id.equals(((JSONObject)timeline.getItem(last)).optString("pendingMessage")),"inline steer order");
                     View bubble=timeline.getView(last,null,new ListView(ui));
                     ArrayList<View> hits=new ArrayList<>();
                     bubble.findViewsWithText(hits,"same",View.FIND_VIEWS_WITH_TEXT);
@@ -874,10 +888,10 @@ final class ReplyReadCheck {
                 Object reopened=reopen.newInstance(ui,new JSONObject().put("id",field(chat,"id").get(chat)));
                 field(reopened,"turn").set(reopened,turn);
                 render.invoke(reopened);
-                check(((BaseAdapter)field(reopened,"rows").get(reopened)).getCount()==2,"lost pending steers on reopen");
+                check(((BaseAdapter)field(reopened,"rows").get(reopened)).getCount()==2,"lost pending messages on reopen");
                 history.add(new JSONObject().put("role","user").put("sourceTurn","other").put("clientId","one"));
                 render.invoke(chat);
-                Map<?,?> waiting=(Map<?,?>)field(chat,"steers").get(chat);
+                Map<?,?> waiting=(Map<?,?>)field(chat,"pendingMessages").get(chat);
                 check(waiting.size()==2,"wrong turn matched");
                 for (String id:List.of("one","two")) {
                     history.add(new JSONObject().put("role","user").put("id","server-"+id).put("text","same").put("sourceTurn",turn).put("clientId",id));

@@ -234,8 +234,12 @@ wire_api = "responses"
 	}
 	id := result.Thread.ID
 	s := &service{rpc: b}
-	// The simulated desktop sends the first message.
-	if err := b.call(ctx, "turn/start", object{"threadId": id, "input": []object{{"type": "text", "text": "Desktop fixture"}}}, nil); err != nil {
+	const sendID = "77777777-7777-4777-8777-000000000000"
+	if autoProbe {
+		if _, err := s.action(ctx, request{ID: id, Action: "send", RequestID: sendID, Text: "Desktop fixture"}); err != nil {
+			t.Fatal(err)
+		}
+	} else if err := b.call(ctx, "turn/start", object{"threadId": id, "input": []object{{"type": "text", "text": "Desktop fixture"}}}, nil); err != nil {
 		t.Fatal(err)
 	}
 	waitFor := func(event string) {
@@ -284,10 +288,17 @@ wire_api = "responses"
 			t.Fatal(err)
 		}
 		var received []string
+		foundSend := false
 		for _, row := range msg["messages"].([]object) {
+			if row["role"] == "user" && row["text"] == "Desktop fixture" && row["clientId"] == sendID {
+				foundSend = true
+			}
 			if row["sourceTurn"] == turn && row["role"] == "user" && row["text"] == "During compact" {
 				received = append(received, fmt.Sprint(row["clientId"]))
 			}
+		}
+		if !foundSend {
+			t.Fatal("missing send client ID")
 		}
 		if strings.Join(received, ",") != strings.Join(ids, ",") {
 			t.Fatal("incorrect steer echoes", received)
