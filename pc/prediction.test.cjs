@@ -27,7 +27,7 @@ test("background predictions only read the exact authenticated Desktop cache ent
     window.top=window;
     const document={getElementById:()=>root,scripts:[{src:"app://-/assets/348410.05d7693a3f.js"}]};
     const run=vm.runInNewContext("("+source.replace("await import(entry.src)",
-        "await Promise.resolve({__webpack_require__:mock})")+")",{mock:load,window,Map,document,location:{origin:"app://-"}});
+        "await Promise.resolve({__webpack_require__:mock})")+")",{mock:load,window,Map,document,setTimeout,clearTimeout,location:{origin:"app://-"}});
     const read=async(id="chat",turn="turn")=>JSON.parse(await run([id,turn])||"{}").text||"";
     assert.equal(await read(),"Next step");
     assert.equal(await read("other-chat"),"");
@@ -72,6 +72,35 @@ test("background predictions only read the exact authenticated Desktop cache ent
     client.getQueryState=k=>JSON.stringify(k)===JSON.stringify(queryKey)?q.state:undefined;
     client.setQueryData=(key,item)=>{assert.equal(key,queryKey);writes++;q.state.data=item};
     const lookup=()=>run(["chat","","lookup"]);
+    // A cold composer creates the query after the timeline mounts. Do not
+    // wait out the backoff or accept an event from a different thread.
+    const normalCache=client.getQueryCache;
+    let listener, mounted=false;
+    client.getQueryCache=()=>({
+        findAll:()=>mounted?[q]:[],
+        subscribe:fn=>{listener=fn;return ()=>{listener=null}}
+    });
+    const startLookup=async(switchChat=false)=>{
+        const result=run(["chat","","lookup",1200]);
+        await new Promise(resolve=>setImmediate(resolve));
+        assert.equal(typeof listener,"function");
+        listener({query:{...q,queryKey:["cumberbatch","a","u",{...queryKey[3],threadId:"other"}]}});
+        assert.equal(typeof listener,"function");
+        mounted=true;
+        if(switchChat) state.location.pathname="/local/other";
+        listener({query:q});
+        assert.equal(listener,null);
+        return result;
+    };
+    assert.equal(JSON.parse(await startLookup()).turn,"turn");
+    mounted=false;
+    assert.equal(await startLookup(true),"inactive");
+    state.location.pathname="/local/chat";
+    mounted=false;
+    assert.equal(await run(["chat","","lookup",5]),"unavailable");
+    assert.equal(listener,null);
+    assert.equal(writes,0);
+    client.getQueryCache=normalCache;
     const payload={...JSON.parse(await lookup()),text:"Previously accepted",responseId:"r"};
     const restore=()=>run(["chat","turn","restore",payload]);
     auth.enabled=false;assert.equal(await lookup(),"inactive");auth.enabled=true;

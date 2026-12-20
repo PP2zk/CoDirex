@@ -44,6 +44,7 @@ type desktopQuestion struct {
 	Keys      []string
 }
 type editInput struct {
+	OpenSkydive                  bool `json:",omitempty"`
 	receipt                      *editReceipt
 	ID, TurnID, HeadID, Text     string
 	Prediction, Activity, Warmup bool
@@ -241,14 +242,15 @@ func startPipedDesktop(cmd *exec.Cmd) (result *desktopPipe, err error) {
 }
 
 type desktopPipe struct {
-	health  rendererHealth
-	warm    warmSession
-	reader  io.ReadCloser
-	writer  io.WriteCloser
-	writeMu sync.Mutex
-	pending sync.Map
-	closed  chan struct{}
-	seq     int
+	skyOpening time.Time
+	health     rendererHealth
+	warm       warmSession
+	reader     io.ReadCloser
+	writer     io.WriteCloser
+	writeMu    sync.Mutex
+	pending    sync.Map
+	closed     chan struct{}
+	seq        int
 }
 type browserReply struct {
 	ID     int
@@ -358,6 +360,13 @@ func (d *desktopPipe) handle(c net.Conn) {
 	enc := json.NewEncoder(c)
 	var input editInput
 	if dec.Decode(&input) != nil {
+		return
+	}
+	if input.OpenSkydive {
+		if input.ID == "" && input.Composer == nil && input.TurnID == "" {
+			// Local desktop pipe only. Keep launch serialized with other edits.
+			enc.Encode(d.openSkydive(ctx))
+		}
 		return
 	}
 	if input.ID == "" && input.Composer != nil && input.Composer.PermissionPreference {

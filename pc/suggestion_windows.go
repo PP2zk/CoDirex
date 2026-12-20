@@ -317,13 +317,21 @@ func (d *desktopPipe) restoreSuggestion(ctx context.Context, target, id string) 
 	// A mounted timeline can still refer to an older turn. Re-resolve the
 	// native target on every attempt, including after a disk miss.
 	retrySuggestion(ctx, d.closed, dir, id, evaluate, []time.Duration{
-		0, 250 * time.Millisecond, time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 15 * time.Second, 30 * time.Second,
+		0, 100 * time.Millisecond, 200 * time.Millisecond, 350 * time.Millisecond,
+		500 * time.Millisecond, 750 * time.Millisecond, time.Second, 2 * time.Second,
+		4 * time.Second, 8 * time.Second, 15 * time.Second, 30 * time.Second,
 	})
 }
 
 func retrySuggestion(ctx context.Context, closed <-chan struct{}, dir, id string, evaluate func(...any) string, delays []time.Duration) string {
 	status := "waiting"
-	for _, delay := range delays {
+	var previous time.Time
+	for i, delay := range delays {
+		// Time spent waiting for a native query counts towards the next
+		// retry interval, including when the renderer never emits an event.
+		if !previous.IsZero() {
+			delay -= time.Since(previous)
+		}
 		select {
 		case <-ctx.Done():
 			return "left-" + status
@@ -332,7 +340,12 @@ func retrySuggestion(ctx context.Context, closed <-chan struct{}, dir, id string
 		case <-time.After(delay):
 		}
 		var key struct{ Owner, Turn, Stamp string }
-		value := evaluate(id, "", "lookup")
+		previous = time.Now()
+		var wait time.Duration
+		if i+1 < len(delays) {
+			wait = min(delays[i+1], 1200*time.Millisecond)
+		}
+		value := evaluate(id, "", "lookup", wait.Milliseconds())
 		switch value {
 		case "present", "sampled":
 			return value

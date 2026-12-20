@@ -18,6 +18,9 @@ internal static class SkydiveRoute {
     static readonly string Name = "CoDirex-Skydive-" + Sid;
     static readonly string Folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), Name);
     static readonly string[] Files = { "CoDirexSkydive.exe", "WinDivert.dll", "WinDivert64.sys" };
+    const string SubmitFile="CoDirexSubmit.exe";
+    static readonly string SubmitName="CoDirex-Submit-"+Sid;
+    static readonly string SubmitPath=Path.Combine(Folder,SubmitFile);
     static string Relay { get { return Path.Combine(Folder, Files[0]); } }
 
     static string Hash(Stream input) {
@@ -91,7 +94,8 @@ internal static class SkydiveRoute {
         try {
             bool admin=new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator);
             if(elevated && !admin) return 5;
-            if(PhoneSetup(admin)) return Elevate("-SetupPhoneFirewall");
+            if(!admin && (!SubmitCurrent() || PhoneSetup(false))) return Elevate("-SetupPhoneFirewall");
+            if(admin) { InstallSubmit(false); PhoneSetup(true); }
             return 0;
         } catch(System.ComponentModel.Win32Exception e) {
             if(e.NativeErrorCode==1223) return 1223;
@@ -113,11 +117,11 @@ internal static class SkydiveRoute {
         }
         return found;
     }
-    static bool Expected(dynamic task) {
+    static bool Expected(dynamic task, string path=null) {
         var d=task.Definition;
         return d.Actions.Count==1 && d.Triggers.Count==0 &&
             String.IsNullOrEmpty((string)d.Actions[1].Arguments) &&
-            String.Equals((string)d.Actions[1].Path,Relay,StringComparison.OrdinalIgnoreCase) &&
+            String.Equals((string)d.Actions[1].Path,path ?? Relay,StringComparison.OrdinalIgnoreCase) &&
             String.Equals((string)d.Actions[1].WorkingDirectory,Folder,StringComparison.OrdinalIgnoreCase);
     }
     const string Package="Windows.Packet.Filter.3.6.2.1.x64.msi";
@@ -224,8 +228,8 @@ internal static class SkydiveRoute {
         service.Connect();
         return service;
     }
-    static dynamic Task(dynamic root) {
-        try { return root.GetTask(Name); }
+    static dynamic Task(dynamic root,string name=null) {
+        try { return root.GetTask(name ?? Name); }
         catch (FileNotFoundException) { return null; }
         catch (COMException e) { if (e.ErrorCode == unchecked((int)0x80070002)) return null; throw; }
     }
@@ -325,6 +329,66 @@ internal static class SkydiveRoute {
         }
     }
 
+    static void Register(dynamic service,dynamic root,bool submit) {
+        dynamic def=service.NewTask(0);
+        def.RegistrationInfo.Description=submit ? "Submit one task to the local Skydive composer." : "Forward this user's active CoDirex Skydive session to the enabled local Clash system proxy.";
+        def.Principal.UserId=Sid;
+        def.Principal.LogonType=3; // interactive token only
+        def.Principal.RunLevel=1;
+        def.Settings.DisallowStartIfOnBatteries=false;
+        def.Settings.StopIfGoingOnBatteries=false;
+        def.Settings.ExecutionTimeLimit=submit ? "PT1M" : "PT0S";
+        def.Settings.MultipleInstances=2;
+        def.Settings.AllowDemandStart=true;
+        dynamic action=def.Actions.Create(0);
+        action.Path=submit ? SubmitPath : Relay;
+        action.WorkingDirectory=Folder;
+        root.RegisterTaskDefinition(submit ? SubmitName : Name,def,2, Sid,null,3,
+            "O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;GRGX;;;"+Sid+")");
+    }
+
+    static void PrepareFolder() {
+        var acl=new DirectorySecurity();
+        acl.SetSecurityDescriptorSddlForm("O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FRFX;;;"+Sid+")");
+        if(!Directory.Exists(Folder)) Directory.CreateDirectory(Folder,acl);
+        var flags=AccessControlSections.Access|AccessControlSections.Owner;
+        if((File.GetAttributes(Folder)&FileAttributes.ReparsePoint)!=0 ||
+            Directory.GetAccessControl(Folder).GetSecurityDescriptorSddlForm(flags)!=acl.GetSecurityDescriptorSddlForm(flags))
+            throw new Exception("Unexpected relay directory permissions.");
+    }
+
+    static Stream SubmitPayload() {
+        return Assembly.GetExecutingAssembly().GetManifestResourceStream(SubmitFile);
+    }
+
+    static bool SubmitCurrent() {
+        dynamic task=Task(Root().GetFolder("\\"),SubmitName);
+        return task!=null && Expected(task,SubmitPath) && File.Exists(SubmitPath) &&
+               Hash(File.OpenRead(SubmitPath))==Hash(SubmitPayload());
+    }
+
+    static void InstallSubmit(bool remove) {
+        dynamic service=Root(),root=service.GetFolder("\\");
+        dynamic task=Task(root,SubmitName);
+        if(task!=null && !Expected(task,SubmitPath)) throw new Exception("Unexpected submission task.");
+        if(!remove) { PrepareFolder(); if(SubmitCurrent()) return; }
+        if(task!=null && (int)task.State==4) throw new Exception("Wait for the Skydive submission to finish.");
+        if(remove) {
+            if(task!=null) root.DeleteTask(SubmitName,0);
+            if(Directory.Exists(Folder)) { PrepareFolder(); File.Delete(SubmitPath); }
+            return;
+        }
+        string staged=SubmitPath+"."+Guid.NewGuid().ToString("N");
+        try {
+            using(var input=SubmitPayload())
+            using(var output=new FileStream(staged,FileMode.CreateNew,FileAccess.Write,FileShare.None))
+                input.CopyTo(output);
+            if(File.Exists(SubmitPath)) File.Replace(staged,SubmitPath,null);
+            else File.Move(staged,SubmitPath);
+            if(task==null) Register(service,root,true);
+        } finally { File.Delete(staged); }
+    }
+
     public static int Install(bool remove) {
         try {
             if (!new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator))
@@ -334,6 +398,7 @@ internal static class SkydiveRoute {
             dynamic existing=Task(root);
             if (existing!=null && !Expected(existing)) throw new Exception("Unexpected Skydive task configuration.");
             if (remove) {
+                InstallSubmit(true);
                 if (existing!=null) {
                     if ((int)existing.State==4) throw new Exception("Quit ChatGPT with CoDirex before removing the relay.");
                     root.DeleteTask(Name,0);
@@ -346,13 +411,7 @@ internal static class SkydiveRoute {
             }
             bool current=existing!=null && Current();
             if (!current && existing!=null && (int)existing.State==4) throw new Exception("Quit ChatGPT with CoDirex before upgrading the relay.");
-            var acl=new DirectorySecurity();
-            acl.SetSecurityDescriptorSddlForm("O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FRFX;;;"+Sid+")");
-            if(!Directory.Exists(Folder)) Directory.CreateDirectory(Folder,acl);
-            var flags=AccessControlSections.Access|AccessControlSections.Owner;
-            if((File.GetAttributes(Folder)&FileAttributes.ReparsePoint)!=0 ||
-                Directory.GetAccessControl(Folder).GetSecurityDescriptorSddlForm(flags)!=acl.GetSecurityDescriptorSddlForm(flags))
-                throw new Exception("Unexpected relay directory permissions.");
+            InstallSubmit(false);
             if (!DriverPresent()) InstallDriver();
             // Recheck the live objects after elevation. Never accept a rule name or path from a caller.
             if(FirewallConflict(true) && FirewallConflict(false))
@@ -369,21 +428,7 @@ internal static class SkydiveRoute {
                 // Retire only the two legacy payload files in this user's protected directory.
                 for(int i=1;i<Files.Length;i++) File.Delete(Path.Combine(Folder,Files[i]));
                 if(existing!=null) return 0;
-                dynamic def=service.NewTask(0);
-                def.RegistrationInfo.Description="Forward this user's active CoDirex Skydive session to the enabled local Clash system proxy.";
-                def.Principal.UserId=Sid;
-                def.Principal.LogonType=3; // interactive token only
-                def.Principal.RunLevel=1;
-                def.Settings.DisallowStartIfOnBatteries=false;
-                def.Settings.StopIfGoingOnBatteries=false;
-                def.Settings.ExecutionTimeLimit="PT0S";
-                def.Settings.MultipleInstances=2;
-                def.Settings.AllowDemandStart=true;
-                dynamic action=def.Actions.Create(0);
-                action.Path=Relay;
-                action.WorkingDirectory=Folder;
-                root.RegisterTaskDefinition(Name,def,2, Sid,null,3,
-                    "O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;GRGX;;;"+Sid+")");
+                Register(service,root,false);
             } finally {
                 File.Delete(staged);
             }

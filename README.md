@@ -28,7 +28,9 @@ The companion also improves the desktop experience while your phone is disconnec
 
 CoDirex is an independent project unaffiliated with OpenAI. You need your own desktop installation and provider access. Provider requests, including title generation and dictation, can consume usage.
 
-When a compatible local Clash system proxy is enabled at launch, CoDirex offers to install the Windows Packet Filter driver and an on-demand helper, even before you open Skydive. Setup may briefly disconnect network adapters. It saves and restores matching network profiles. Forwarding starts only for a verified Skydive session. Turn off System Proxy before launch to skip proxy setup. See [installation, driver licensing and removal](pc/skydive/README.md).
+**Windows setup** requests administrator approval to install the local Skydive submission helper even without a proxy. A program running as your Windows user can then submit tasks to Skydive without another prompt. Install only on a trusted PC. The helper uses Windows UI Automation and leaves the clipboard untouched. Skydive may take focus when opened.
+
+When a compatible local Clash system proxy is enabled at launch, the same setup can install the Windows Packet Filter driver and an on-demand helper, even before you open Skydive. Setup may briefly disconnect network adapters. It saves and restores matching network profiles. Forwarding starts only for a verified Skydive session. Turn off System Proxy before launch to skip proxy setup. See [installation, driver licensing and removal](pc/skydive/README.md).
 
 ## Before you connect
 
@@ -61,7 +63,7 @@ For new chats, **Computer default** follows the desktop account's saved local pe
 
 ## Build and test
 
-Prepare the [native helper build inputs](pc/skydive/README.md) first. On Windows x64, install Go 1.26, GNU windres for MinGW x64 and the .NET Framework 4.x C# compiler with WPF and Windows PowerShell. Use Node.js for the JavaScript tests. See the [Android build instructions](android/README.md) for Gradle and SDK versions.
+Prepare the [native helper build inputs](pc/skydive/README.md) first. On Windows x64, install Go 1.26, GNU windres for MinGW x64, Visual Studio MSBuild with Roslyn and the .NET Framework 4.x C# compiler with WPF and Windows PowerShell. Use Node.js for the JavaScript tests. See the [Android build instructions](android/README.md) for Gradle and SDK versions.
 
 ```powershell
 cd pc

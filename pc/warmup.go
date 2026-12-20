@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Microsoft/go-winio"
@@ -235,8 +236,10 @@ func (d *desktopPipe) windowValue(ctx context.Context, target, script string, ar
 // Discover new windows independently of phone traffic, including manual visits.
 func (d *desktopPipe) observeWindows(ctx context.Context) {
 	var watching sync.Map
-	tick := time.NewTicker(2 * time.Second)
-	defer tick.Stop()
+	// The window and React root appear separately during a cold launch.
+	// Retry early discovery without changing the steady-state scan rate.
+	started := time.Now()
+	var discovered atomic.Bool
 	for {
 		query, end := context.WithTimeout(ctx, time.Second)
 		ids, _ := d.windows(query)
@@ -262,6 +265,7 @@ func (d *desktopPipe) observeWindows(ctx context.Context) {
 					if state == "" {
 						return
 					}
+					discovered.Store(true)
 					d.warm.record(state)
 					if state != previous {
 						if cancelRestore != nil {
@@ -277,12 +281,16 @@ func (d *desktopPipe) observeWindows(ctx context.Context) {
 				}
 			}()
 		}
+		delay := 2 * time.Second
+		if !discovered.Load() && time.Since(started) < 8*time.Second {
+			delay = 250 * time.Millisecond
+		}
 		select {
 		case <-ctx.Done():
 			return
 		case <-d.closed:
 			return
-		case <-tick.C:
+		case <-time.After(delay):
 		}
 	}
 }

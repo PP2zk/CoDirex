@@ -26,6 +26,12 @@ try {
     $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
     $automation = Join-Path $env:WINDIR 'Microsoft.NET\assembly\GAC_MSIL\System.Management.Automation\v4.0_3.0.0.0__31bf3856ad364e35\System.Management.Automation.dll'
     $wpf = Join-Path (Split-Path $compiler) 'WPF'
+    $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -find 'MSBuild\Current\Bin\Roslyn\csc.exe' | Select-Object -First 1
+    if (!$vs) { throw 'Install Visual Studio Roslyn C# tools.' }
+    $submit = "$dist\skydive\CoDirexSubmit.exe"
+    & $vs /nologo /deterministic /target:winexe /optimize+ /reference:System.Management.dll /reference:System.Windows.Forms.dll "/reference:$wpf\UIAutomationClient.dll" "/reference:$wpf\UIAutomationTypes.dll" "/reference:$wpf\WindowsBase.dll" "/out:$submit" Desktop.cs skydive\Submit.cs
+    if ($LASTEXITCODE) { throw 'Could not compile Skydive submission helper.' }
+    $payload += "/resource:$submit,CoDirexSubmit.exe"
     $common = @("/reference:$wpf\WindowsBase.dll", "/reference:$wpf\PresentationCore.dll",
         "/reference:$wpf\PresentationFramework.dll", '/reference:System.Xaml.dll', "/reference:$automation",
         '/resource:Network.ps1,Network', '/nologo', '/target:winexe', '/optimize+')

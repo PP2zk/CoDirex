@@ -1,4 +1,18 @@
-# Skydive with a local Clash system proxy
+# Skydive integration
+
+## Native launch
+
+The local Skydive skill checks the CoDirex, ChatGPT and Skydive process chain. If no child exists, it requests a native launch through the existing desktop pipe. The desktop selects one ChatGPT renderer and calls its companion service once without sidebar coordinates. ChatGPT can stay minimized, but Skydive may take focus. No sidebar clicks or keyboard shortcut are used for startup.
+
+The skill verifies the child separately. On a missing service, ambiguous window or uncertain dispatch, inspect status before retrying. Existing children are reused. The native launcher does not send task text or stop a running task.
+
+## Task submission
+
+The launcher installs CoDirexSubmit under Program Files with phone setup, including on direct connections. When the relay needs installation, the same elevated process installs both. Build the embedded helper with Visual Studio MSBuild and Roslyn. Changes to the installed binary require fresh approval.
+
+An on-demand task runs in the interactive session for one request. A local program running under that user can request submission without another dialog. Grant setup only on a trusted desktop. The helper accepts a Skydive PID, ChatGPT PID and up to 256 KiB of UTF-8 text through a local user-scoped pipe. It checks the package, session, parent and executable path, writes an empty editor via UI Automation ValuePattern and checks text and focus before pressing Enter. Keep the desktop available. If interrupted, check the draft and task history before retrying. No clipboard fallback. Verify task completion separately.
+
+## Optional local Clash system proxy
 
 Use ChatGPT with CoDirex. The Windows companion checks the current user's manual proxy switch every two seconds. A disabled proxy leaves the relay and driver alone. Phone access has its own firewall check. For an enabled proxy, the launcher requires a loopback IPv4 or localhost endpoint for HTTPS, a recognized Clash or Mihomo listener, and a successful SOCKS5 no-auth greeting. Once the phone listener is ready, a matching proxy triggers setup even if Skydive is closed. Only the packaged ChatGPT desktop’s own Skydive child can trigger forwarding. PAC, remote endpoints, HTTP-only proxies and unknown core names are skipped. See route.h for the exact tests. A running Clash UI alone is insufficient.
 
@@ -12,7 +26,7 @@ Setup checks for the Windows private-only prompt's matching public inbound TCP b
 
 While active, the SDK filter processes traffic on the default IPv4 adapter. Only new TCP 443 connections owned by the verified Skydive child are redirected. The temporary application firewall rule covers TCP 34010 on this interface and active profiles. Only mapped peers are accepted. Visible TLS SNI goes to Clash over SOCKS5. Without a usable name the relay uses the original IP. It does not decrypt TLS. IPv6 and UDP are outside scope. Limits are 64 concurrent streams and 256 tracked connections. Toggle System Proxy after changing adapters.
 
-Exit ChatGPT with CoDirex and run `./CoDirexLauncher.exe -RemoveSkydive` to remove the helper and task. Remove the driver separately in Windows Apps only if no other software needs it.
+Exit ChatGPT with CoDirex and run `./CoDirexLauncher.exe -RemoveSkydive` to remove both helpers and their tasks. Remove the driver separately in Windows Apps only if no other software needs it.
 
 ## Build
 

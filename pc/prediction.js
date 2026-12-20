@@ -69,12 +69,36 @@ async function desktopSuggestion([id, turn, probe, payload], runtime, report) {
             if (!active()) return "inactive";
             // Only Desktop can establish eligibility and the current turn. Never
             // create a query from a filename or replace a native sampling decision.
-            const queries = client.getQueryCache().findAll({queryKey:["cumberbatch",account,user]})
+            const cache = client.getQueryCache();
+            const queries = cache.findAll({queryKey:["cumberbatch",account,user]})
                 .filter(q => {
                     const t = q.queryKey[3];
                     return t?.hostId === "local" && t.threadId === id && t.latestTurnId &&
                         q.getObserversCount() && client.getQueryState(load("Kqqw").p(account,user,t)) === q.state;
                 });
+            // The timeline can mount before its composer query. Listen only
+            // on the disk restore path, never create or observe a query here.
+            if (!queries.length && probe === "lookup" && payload > 0 && typeof cache.subscribe === "function") {
+                const changed = await new Promise(resolve => {
+                    const finish = found => {
+                        clearTimeout(timer);
+                        unsubscribe();
+                        resolve(found);
+                    };
+                    const unsubscribe = cache.subscribe(({query}) => {
+                        if (!Array.isArray(query?.queryKey)) return;
+                        const [kind,a,u,target] = query.queryKey;
+                        if (kind === "cumberbatch" && a === account && u === user &&
+                            target?.hostId === "local" && target.threadId === id &&
+                            target.latestTurnId && query.getObserversCount()) finish(true);
+                    });
+                    const timer = setTimeout(() => finish(false),payload);
+                });
+                if (!changed) return "unavailable";
+                // Reacquire the current React tree, identity, turn and query
+                // after the async boundary. Never restore from the event itself.
+                return desktopSuggestion([id,turn,probe],runtime,report);
+            }
             if (queries.length !== 1) return "unavailable";
             const [q] = queries, latest = q.queryKey[3].latestTurnId;
             let state = q.state;
