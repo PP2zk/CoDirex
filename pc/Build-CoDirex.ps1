@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([switch]$Stage)
+param([switch]$Stage, [switch]$TestRelay)
 $ErrorActionPreference = 'Stop'
 Push-Location $PSScriptRoot
 try {
@@ -21,6 +21,8 @@ try {
     if ($Stage) {
         (Get-FileHash -LiteralPath $exe).Hash | Set-Content -LiteralPath "$exe.sha256" -Encoding ASCII
     }
+    & "$PSScriptRoot\skydive\Build.ps1" -Test:$TestRelay
+    $payload = @("/resource:$dist\skydive\CoDirexSkydive.exe,CoDirexSkydive.exe", '/resource:skydive\NetworkProfiles.ps1,NetworkProfiles', '/resource:PhoneListener.ps1,PhoneListener')
     $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
     $automation = Join-Path $env:WINDIR 'Microsoft.NET\assembly\GAC_MSIL\System.Management.Automation\v4.0_3.0.0.0__31bf3856ad364e35\System.Management.Automation.dll'
     $wpf = Join-Path (Split-Path $compiler) 'WPF'
@@ -29,8 +31,20 @@ try {
         '/resource:Network.ps1,Network', '/nologo', '/target:winexe', '/optimize+')
     & $compiler @common '/resource:Settings.xaml,Settings' /win32icon:CoDirex-Settings.ico "/out:$dist\CoDirexSettings.exe" Desktop.cs SettingsWindow.cs
     if ($LASTEXITCODE) { throw 'Could not compile CoDirex Settings.' }
-    & $compiler @common '/resource:Start-CoDirex.ps1,Startup' '/resource:Install-CoDirex.ps1,Install' /win32icon:CoDirex.ico "/out:$dist\CoDirexLauncher.exe" Desktop.cs Launcher.cs PairWindow.cs EnhancementTray.cs
+    $launcher = Join-Path $dist 'CoDirexLauncher.exe'
+    $target = if ($Stage) { Join-Path $pending 'CoDirexLauncher.exe' } else { $launcher }
+    & $compiler @common @payload /reference:Microsoft.CSharp.dll '/resource:Start-CoDirex.ps1,Startup' '/resource:Install-CoDirex.ps1,Install' /win32icon:CoDirex.ico "/out:$target" Desktop.cs Launcher.cs PairWindow.cs EnhancementTray.cs SkydiveRoute.cs
     if ($LASTEXITCODE) { throw 'Could not compile the Start menu launcher.' }
+    if ($TestRelay) {
+        & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -File "$PSScriptRoot\skydive\tests\firewall.ps1" -Launcher $target
+        if ($LASTEXITCODE) { throw 'Skydive firewall tests failed.' }
+    }
+    if ($Stage) {
+        # The tray can keep the previous image mapped until it exits.
+        if (Test-Path -LiteralPath $launcher) {
+            [IO.File]::Replace($target,$launcher,[System.Management.Automation.Language.NullString]::Value)
+        } else { [IO.File]::Move($target,$launcher) }
+    }
     Copy-Item -LiteralPath CoDirex.ico,CoDirex-Settings.ico -Destination $dist
     $scripts = @(Get-ChildItem -LiteralPath $dist -File -Recurse -Force | Where-Object Extension -in '.cmd','.ps1')
     if ($scripts.Count) { throw "Unexpected scripts in dist. Review and remove obsolete copies before packaging: $($scripts.Name -join ', ')" }

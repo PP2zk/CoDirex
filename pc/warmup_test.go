@@ -18,17 +18,17 @@ func TestWarmupSession(t *testing.T) {
 		}
 		defer w.close()
 		path := w.file.Name()
-		if w.skip(queueThread) {
+		if w.skip(queueThread, false) {
 			t.Fatal("reused previous run")
 		}
 		w.record("loading:" + queueThread)
-		if w.skip(queueThread) {
+		if w.skip(queueThread, false) {
 			t.Fatal("a pending navigation is not loaded")
 		}
 		w.record(queueThread)
 		w.record(queueThread)
 		stat, err := w.file.Stat()
-		if !w.skip(queueThread) || w.skip(fixtureThread) || err != nil || stat.Size() != int64(len(queueThread)+1) {
+		if !w.skip(queueThread, false) || w.skip(fixtureThread, false) || err != nil || stat.Size() != int64(len(queueThread)+1) {
 			t.Fatal(i, stat, err)
 		}
 		w.close()
@@ -60,7 +60,7 @@ func TestWarmupOnEntry(t *testing.T) {
 			}
 			var q editInput
 			if json.NewDecoder(conn).Decode(&q) == nil && q.Warmup {
-				d.warmOnce(ctx, conn, q.ID, func(id string) error { opened <- id; return nil })
+				d.warmOnce(ctx, conn, q.ID, q.Unloaded, func(id string) error { opened <- id; return nil })
 				handled <- q.ID
 			}
 			conn.Close()
@@ -107,4 +107,30 @@ func TestWarmupOnEntry(t *testing.T) {
 	enter(true)
 	d.warm.record(fixtureThread)
 	enter(false)
+
+	event := func(method, thread, result string) {
+		t.Helper()
+		req, _ := json.Marshal(object{"method": method, "id": "desktop:1", "params": object{"threadId": thread}})
+		if err := f.b.forwardDesktop(req); err != nil {
+			t.Fatal(err)
+		}
+		f.b.residency.reply([]byte(`{"id":"desktop:1",` + result + `}`))
+	}
+	const released = `"result":{"status":"unsubscribed"}`
+	const resumed = `"result":{"thread":{"id":"` + fixtureThread + `"}}`
+	event("thread/unsubscribe", fixtureThread, `"error":{"code":-1}`)
+	event("thread/unsubscribe", queueThread, released)
+	enter(false)
+	event("thread/unsubscribe", fixtureThread, released)
+	event("thread/resume", fixtureThread, resumed)
+	enter(false)
+	event("thread/unsubscribe", fixtureThread, released)
+	event("thread/resume", fixtureThread, `"error":{"code":-1}`)
+	enter(true)
+	enter(false)
+	event("thread/resume", fixtureThread, resumed)
+	d.warm.record(fixtureThread)
+	enter(false)
+	event("thread/unsubscribe", fixtureThread, released)
+	enter(true)
 }

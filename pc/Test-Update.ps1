@@ -12,7 +12,7 @@ $env:CODIREX_RESUME='1'
 $env:CODIREX_SOURCE_VERSION='26.1212.2500.0'
 $env:CODIREX_UPDATE_ATTEMPT=$attempt
 $fixture=Join-Path $root 'app\ChatGPT.exe'
-foreach($folder in 'app\resources','OpenAI\Codex\bin\test','Microsoft\WindowsApps','CoDirex') {
+foreach($folder in 'app\resources\skydive','OpenAI\Codex\bin\test','Microsoft\WindowsApps','CoDirex') {
     [void](New-Item -ItemType Directory -Path (Join-Path $root $folder))
 }
 $child=$null
@@ -39,6 +39,17 @@ class Fixture {
             for(int i=0;i<200 && !File.Exists(Path.Combine(root,"done"));i++) System.Threading.Thread.Sleep(100);
             return;
         }
+        if(args[0]=="--companion") {
+            var window=new Form { Opacity=0 };
+            var timer=new Timer {Interval=60000};
+            timer.Tick+=(s,e)=>Application.Exit();
+            timer.Start();
+            window.Shown+=(s,e)=>File.WriteAllText(Path.Combine(root,"sky"),System.Diagnostics.Process.GetCurrentProcess().Id.ToString());
+            Application.Run(window);
+            File.WriteAllText(Path.Combine(root,"skyClosed"),"returned");
+            return;
+        }
+        System.Diagnostics.Process.Start(Path.Combine(root,@"app\resources\skydive\Skydive.exe"),"--companion");
         if(RegisterApplicationRestart("",11)!=0) return;
         var f=new Form { ShowInTaskbar=false, Opacity=0 };
         var timeout=new Timer {Interval=60000};
@@ -51,7 +62,7 @@ class Fixture {
 '@ | Set-Content "$root\Fixture.cs"
     & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:winexe "/out:$fixture" "$root\Fixture.cs"
     if ($LASTEXITCODE) { throw 'Fixture compilation failed.' }
-    foreach($file in 'app\resources\codex.exe','OpenAI\Codex\bin\test\codex.exe','Microsoft\WindowsApps\chatgpt-desktop.exe','CoDirexLauncher.exe','CoDirex.exe') {
+    foreach($file in 'app\resources\skydive\Skydive.exe','app\resources\codex.exe','OpenAI\Codex\bin\test\codex.exe','Microsoft\WindowsApps\chatgpt-desktop.exe','CoDirexLauncher.exe','CoDirex.exe') {
         Copy-Item -LiteralPath $fixture -Destination (Join-Path $root $file)
     }
     $bin=Join-Path $root 'OpenAI\Codex\bin'
@@ -74,6 +85,26 @@ class Fixture {
     $child=Start-Process -FilePath $fixture -ArgumentList "--codex-update-attempt=$attempt" -PassThru -WindowStyle Hidden
     $row=Get-CimInstance "Name='ChatGPT.exe'"
     if ($row.ExecutablePath -ne $fixture -or $row.ParentProcessId -ne $PID) {throw 'Invalid test process'}
+    function Wait-Companion {
+        for($i=0; $i -lt 80 -and !(Test-Path "$root\sky"); $i++){ Start-Sleep -Milliseconds 100 }
+        $skyId=[int](Get-Content "$root\sky")
+        $sky=CimCmdlets\Get-CimInstance Win32_Process -Filter "ProcessId=$skyId"
+        if ($sky.ParentProcessId -ne $child.Id -or $sky.ExecutablePath -ne "$root\app\resources\skydive\Skydive.exe") {throw 'Invalid companion'}
+        if ([CoDirexSkydive]::Match($skyId,$sky.CreationDate.AddSeconds(-1),$sky.ExecutablePath,$true) -or
+            [CoDirexSkydive]::Match($skyId,$sky.CreationDate,$fixture,$true)) {throw 'Accepted changed companion'}
+        Get-Process -Id $skyId
+    }
+    $companion=Wait-Companion
+    function Confirm-CoDirexExit($Message) { return $Message.Contains('Skydive') -and $approved }
+    $approved=$false
+    if ((Request-CoDirexExit @($row) 'Test') -or $companion.HasExited -or $child.HasExited) {throw 'Cancelled restart'}
+    $approved=$true
+    if (!(Request-CoDirexExit @($row) 'Test') -or !$companion.HasExited -or !(Test-Path "$root\skyClosed")) {throw 'Manual companion exit failed'}
+    Remove-Item -LiteralPath "$root\sky","$root\skyClosed"
+    if (Test-Path "$root\closed") { Remove-Item -LiteralPath "$root\closed" }
+    $child=Start-Process -FilePath $fixture -ArgumentList "--codex-update-attempt=$attempt" -PassThru -WindowStyle Hidden
+    $row=Get-CimInstance "Name='ChatGPT.exe'"
+    $companion=Wait-Companion
     $since=[DateTime]::Now.AddSeconds(-15)
     if (!(Test-CoDirexUpdateHost @($row) $fixture $attempt $since)) {throw 'Update token not recognized'}
     if ((Test-CoDirexUpdateHost @($row) $fixture ([guid]::NewGuid().ToString()) $since) -or
@@ -94,6 +125,7 @@ class Fixture {
     $result=& "$PSScriptRoot\Start-CoDirex.ps1" -Launch -Address 127.0.0.1 -Port $testPort
     $result
     if (!$child.HasExited -or $child.ExitCode -ne 0 -or !(Test-Path "$root\closed") -or !($result -match 'Ready. Listening')) {throw 'Update recovery failed'}
+    if (!$companion.HasExited -or !(Test-Path "$root\skyClosed")) {throw 'Update companion exit failed'}
     if ((Get-Content $claim) -ne $attempt) {throw 'Missing claim'}
     Write-Host 'Graceful exit and update recovery passed.'
 } finally {

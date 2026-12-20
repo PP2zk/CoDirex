@@ -40,6 +40,8 @@ public final class Alerts extends Service {
         long at=now+(completedAt-serverTime)*1000L;
         return until>0 && completedAt>0 && at>=store.getLong("pauseFrom",0) && at<until;
     }
+    // Activity and socket callbacks both run on the main thread.
+    static int visibleActivities;
     private static int generation;
     static void setPreference(Context c,boolean on) {
         generation++;
@@ -231,7 +233,7 @@ public final class Alerts extends Service {
         Intent settings=new Intent(this,MainActivity.class).putExtra("settings",true);
         startForeground(1,new Notification.Builder(this,WATCH)
             .setSmallIcon(R.drawable.notify).setContentTitle("CoDirex")
-            .setContentText("Checking for completed chats").setOngoing(true)
+            .setContentText("Watching for replies and requests").setOngoing(true)
             .setContentIntent(PendingIntent.getActivity(this,1,settings,PendingIntent.FLAG_IMMUTABLE)).build());
     }
 
@@ -353,6 +355,7 @@ public final class Alerts extends Service {
             if(closed || !enabled(this)) return;
             JSONObject row=rows.getJSONObject(n);
             String id=row.getString("id"),turn=row.optString("completion"),k=host+"/"+id;
+            if(row.has("status")) updateRequest(this,completionChannel,host,id,row,visibleActivities>0);
             observe(this,host,row);
             if(!canNotify(this,host,row,now*1000L)) continue;
             if(row.optLong("completedAt")<=baseline || turn.equals(store.getString(k,null))) continue;
@@ -362,6 +365,38 @@ public final class Alerts extends Service {
             notifyTurn(host,id,turn,row,muted(this,row.optLong("completedAt"),now),now*1000L);
         }
         candidates.clear(); candidates.putAll(next);
+    }
+
+    static void updateRequest(Context context,String completionChannel,String host,String id,JSONObject row,boolean visible) {
+        NotificationManager manager=context.getSystemService(NotificationManager.class);
+        String mode=ChatState.mode(row), k=host+"/"+id, key="request/"+k;
+        SharedPreferences store=prefs(context);
+        if (!ChatState.pending(mode)) {
+            if (store.contains(key)) {
+                manager.cancel(k,3);
+                store.edit().remove(key).remove(key+"/mode").apply();
+            }
+            return;
+        }
+        Set<String> previous=store.getStringSet(key,Collections.emptySet());
+        Set<String> current=new HashSet<>();
+        JSONArray ids=row.optJSONArray("inputKeys");
+        if (ids!=null) for(int i=0;i<ids.length();i++) current.add(ids.optString(i));
+        // Flags can arrive before the form, or linger briefly after a response.
+        if (current.isEmpty()) current.add("flag");
+        if (previous.equals(current) && mode.equals(store.getString(key+"/mode",""))) return;
+        boolean fresh=previous.isEmpty() || (!current.contains("flag") && !previous.contains("flag")
+                && !previous.containsAll(current));
+        store.edit().putStringSet(key,current).putString(key+"/mode",mode).apply();
+        boolean post=fresh && !visible && pausedUntil(context)==0 && manager.areNotificationsEnabled();
+        if (!post) {
+            // Update a remaining request silently, without reviving a dismissed alert.
+            boolean active=false;
+            for (android.service.notification.StatusBarNotification n:manager.getActiveNotifications())
+                if (n.getId()==3 && k.equals(n.getTag())) { active=true; break; }
+            if (!active) return;
+        }
+        manager.notify(k,3,chatNotification(context,completionChannel,host,id,k,row,ChatState.status(mode),!post));
     }
 
     private void notifyTurn(String host,String id,String turn,JSONObject row,boolean silent,long serverNowMs) {
@@ -383,12 +418,17 @@ public final class Alerts extends Service {
     }
 
     static Notification completionNotification(Context context,String channel,String host,String id,String k,JSONObject row) {
+        return chatNotification(context,channel,host,id,k,row,"Chat completed",false);
+    }
+
+    private static Notification chatNotification(Context context,String channel,String host,String id,String k,
+                                                 JSONObject row,String title,boolean onlyOnce) {
         Intent intent=new Intent(context,MainActivity.class).setAction(k)
             .putExtra("computer",host).putExtra("thread",id)
             .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP|Intent.FLAG_ACTIVITY_SINGLE_TOP);
         return new Notification.Builder(context,channel)
             .setCategory(Notification.CATEGORY_MESSAGE)
-            .setSmallIcon(R.drawable.notify).setContentTitle("Chat completed")
+            .setSmallIcon(R.drawable.notify).setContentTitle(title).setOnlyAlertOnce(onlyOnce)
             .setContentText(row.optString("title","Open the latest reply"))
             .setVisibility(completionVisibility(context))
             .setAutoCancel(true)

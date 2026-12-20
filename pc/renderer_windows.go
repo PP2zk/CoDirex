@@ -94,7 +94,7 @@ func (h *rendererHealth) observe(feature, build, status string) {
 	switch status {
 	case "ready", "picker-pending", "evaluation", "service", "entry", "import", "runtime", "exception",
 		"picker-cache", "picker-missing", "picker-api", "picker-labels", "audio-module", "audio-export", "permission-api",
-		"activity-service", "activity-api", "prediction-api", "composer-api", "title-api":
+		"relay-unavailable", "activity-service", "activity-api", "prediction-api", "composer-api", "title-api":
 	default:
 		status = "exception"
 	}

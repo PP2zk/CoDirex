@@ -29,7 +29,10 @@ import (
 
 // Opt-in test, using a real desktop CLI with an empty home, no account,
 // a loopback-only Responses fixture and no command or file tool calls.
-func TestDesktop(t *testing.T) {
+func TestDesktop(t *testing.T)                 { runDesktop(t, false) }
+func TestDesktopAutoCompactSteer(t *testing.T) { runDesktop(t, true) }
+
+func runDesktop(t *testing.T, autoProbe bool) {
 	cli := os.Getenv("DIRECT_TEST_CLI")
 	if cli == "" {
 		t.Skip("Set DIRECT_TEST_CLI to the desktop codex.exe")
@@ -37,6 +40,7 @@ func TestDesktop(t *testing.T) {
 	home := t.TempDir()
 	gotUpload := make(chan bool, 1)
 	gotReplacement := make(chan bool, 1)
+	hit := make(chan bool, 1)
 	compacting := make(chan struct{})
 	release := make(chan struct{})
 
@@ -46,6 +50,29 @@ func TestDesktop(t *testing.T) {
 			return
 		}
 		body, _ := io.ReadAll(r.Body)
+		if autoProbe {
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprint(w, "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_test\",\"status\":\"in_progress\"}}\n\n")
+			// Force a continuation above the token threshold without running any tools.
+			if bytes.Contains(body, []byte("Desktop fixture")) && !bytes.Contains(body, []byte("probe_id")) && !bytes.Contains(body, []byte("During compact")) {
+				fmt.Fprint(w, "data: "+`{"type":"response.output_item.done","output_index":0,"item":{"type":"function_call","name":"unknown_probe","call_id":"probe_id","arguments":"{}"}}`+"\n\n")
+				fmt.Fprint(w, "data: "+`{"type":"response.completed","response":{"id":"resp_test","status":"completed","output":[],"usage":{"input_tokens":210000,"output_tokens":5,"total_tokens":210005}}}`+"\n\n")
+				return
+			}
+			select {
+			case hit <- true:
+			default:
+			}
+			select {
+			case <-release:
+			case <-r.Context().Done():
+			case <-time.After(8 * time.Second):
+				return
+			}
+			fmt.Fprint(w, "data: "+`{"type":"response.output_item.done","output_index":0,"item":{"type":"message","id":"msg_1","role":"assistant","content":[{"type":"output_text","text":"Compact summary"}]}}`+"\n\n")
+			fmt.Fprint(w, "data: "+`{"type":"response.completed","response":{"id":"resp_test","status":"completed","output":[],"usage":{"input_tokens":100,"output_tokens":5,"total_tokens":105}}}`+"\n\n")
+			return
+		}
 		select {
 		case <-compacting:
 			select {
@@ -97,6 +124,9 @@ name = "Local test"
 base_url = %q
 wire_api = "responses"
 `, model.URL)
+	if autoProbe {
+		config = "model_auto_compact_token_limit = 100000\n" + config
+	}
 	config += fmt.Sprintf("\n[projects.%q]\ntrust_level = \"trusted\"\n", home)
 	if err := os.WriteFile(filepath.Join(home, "config.toml"), []byte(config), 0600); err != nil {
 		t.Fatal(err)
@@ -224,6 +254,45 @@ wire_api = "responses"
 				t.Fatal("No desktop event", event)
 			}
 		}
+	}
+	if autoProbe {
+		select {
+		case <-hit:
+		case <-time.After(6 * time.Second):
+			t.Fatal("no second request")
+		}
+
+		page, err := s.chat(ctx, request{ID: id})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if page["compacting"] != true {
+			t.Fatal("no auto-compaction")
+		}
+		turn := page["turnId"].(string)
+		ids := []string{"77777777-7777-4777-8777-000000000001", "77777777-7777-4777-8777-000000000002"}
+		for _, rid := range ids {
+			ack, err := s.action(ctx, request{ID: id, TurnID: turn, Action: "steer", RequestID: rid, Text: "During compact"})
+			if err != nil || ack["steerId"] != rid || !b.compacting(id, turn) {
+				t.Fatal("expected ack during automatic compaction", ack, err)
+			}
+		}
+		close(release)
+		waitFor("turn/completed")
+		msg, err := s.chat(ctx, request{ID: id})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var received []string
+		for _, row := range msg["messages"].([]object) {
+			if row["sourceTurn"] == turn && row["role"] == "user" && row["text"] == "During compact" {
+				received = append(received, fmt.Sprint(row["clientId"]))
+			}
+		}
+		if strings.Join(received, ",") != strings.Join(ids, ",") {
+			t.Fatal("incorrect steer echoes", received)
+		}
+		return
 	}
 	waitFor("item/agentMessage/delta")
 	if wrapper != "" {

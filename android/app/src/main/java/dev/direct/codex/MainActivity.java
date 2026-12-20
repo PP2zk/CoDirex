@@ -33,6 +33,7 @@ public final class MainActivity extends Ui {
         final Map<String,String> drafts=new HashMap<>();
         final Map<String,String> providers=new HashMap<>();
         final Map<String,ModelPicker.Choice> settings=new HashMap<>();
+        final Map<String,LinkedHashMap<String,PendingSteer>> steers=new HashMap<>();
         final Map<String,ArrayList<Attachment>> selections=new HashMap<>();
     }
     private final Map<String,Workspace> workspaces=new HashMap<>();
@@ -274,7 +275,7 @@ public final class MainActivity extends Ui {
         return "Dictation  ·  "+(choice==null?"Choose":choice?"ChatGPT":"Local");
     }
 
-    String alertLabel(){return Alerts.enabled(this)?"Disable completion notifications":"Enable completion notifications";}
+    String alertLabel(){return Alerts.enabled(this)?"Disable chat notifications":"Enable chat notifications";}
     @Override public void onRequestPermissionsResult(int code,String[] permissions,int[] results) {
         super.onRequestPermissionsResult(code,permissions,results);
         if(code==43) {
@@ -332,6 +333,7 @@ public final class MainActivity extends Ui {
         firstStart=false;
         ExportCache.worker.execute(()->ExportCache.foreground(getCacheDir(),created));
         foreground=true;
+        Alerts.visibleActivities++;
         routes=new RouteWatch(this,main,()->{
             if (foreground && current instanceof PagedScreen page) page.reconnect(false);
             if (foreground && current instanceof Usage usage) usage.refresh();
@@ -373,6 +375,7 @@ public final class MainActivity extends Ui {
         routes.close();
         if (current instanceof Usage usage) usage.panel.close();
         foreground=false;
+        Alerts.visibleActivities--;
         if (current instanceof Chat chat) { chat.access.close(); chat.questions.connected(false); }
         if (current instanceof Threads recent) recent.stopExpiry();
         if (current instanceof PagedScreen page) page.unsubscribe();
@@ -583,6 +586,8 @@ public final class MainActivity extends Ui {
             }
             gap(page,12);
             if (pc!=null) {
+                fill(page,label("Completed chats also covers questions and approvals while CoDirex is in the background.",14,MUTED,false));
+                gap(page,6);
                 fill(page,label("To hide the ongoing notification, turn off PC connection.",14,MUTED,false));
                 gap(page,6);
             }
@@ -833,17 +838,6 @@ public final class MainActivity extends Ui {
         if (minutes < 1440) return minutes/60+"h";
         return minutes/1440+"d";
     }
-    private String status(String value) {
-        return switch(value) {
-            case "active" -> "Working";
-            case "waitingOnApproval" -> "Needs approval";
-            case "bothPending" -> "Needs approval and input";
-            case "waitingOnUserInput" -> "Needs input";
-            case "systemError" -> "Error";
-            case "notLoaded", "idle" -> "Idle";
-            default -> "Unknown";
-        };
-    }
     private static String projectName(JSONObject item) {
         return item.isNull("projectName") ? "" : item.optString("projectName").trim();
     }
@@ -879,6 +873,7 @@ public final class MainActivity extends Ui {
         boolean independentHistory() { return false; }
         abstract void load(boolean older);
         private LiveSocket stream;
+        boolean subscribed() { return stream!=null; }
         private int generation;
         private Runnable deferred;
         private boolean initial;
@@ -1269,7 +1264,7 @@ public final class MainActivity extends Ui {
                     gap(card,7);
                     LinearLayout details=fill(card,box(true));
                     if (showStatus)
-                        details.addView(single("●  "+status(s),12,s.equals("active")?GREEN:RED,true));
+                        details.addView(single("●  "+ChatState.status(s),12,ChatState.pending(s)?0xff946100:s.equals("active")?GREEN:RED,true));
                     if (!project.isEmpty()) {
                         if (showStatus) gap(details,12);
                         flex(details,single(project,13,MUTED,false));
@@ -1605,7 +1600,7 @@ public final class MainActivity extends Ui {
                     JSONObject payload=new JSONObject().put("id",chat.id)
                         .put("action",action).put("itemId",item.getString("id"))
                         .put("revision",item.getString("revision")).put("requestId",UUID.randomUUID().toString())
-                        .put("turnId",turn).put("text",text);
+                        .put("turnId",turn).put("text",action.equals("steer")?"":text);
                     if(edit!=null) {
                         if(!edit.removed.isEmpty()) payload.put("removeAttachments",new JSONArray(edit.removed));
                         if(!edit.added.isEmpty()) payload.put("files",Attachment.encode(getContentResolver(),edit.added,chat.videoFrames,chat.photoPreviews,host,chat.documentPreviews));
@@ -1615,8 +1610,11 @@ public final class MainActivity extends Ui {
                         busy=false;
                         if (edit!=null) edit.dialog.dismiss();
                         if (current!=chat || pc!=host) return;
+                        if (action.equals("steer")) {
+                            chat.showSteer(result.optString("steerId"),turn,text,Collections.emptyList());
+                        }
                         if (read) queueDialog(chat,item,result,turn);
-                        else if (!chat.sending) chat.refresh();
+                        else if (!chat.sending && (!action.equals("steer") || !chat.subscribed())) chat.refresh();
                     });
                 } catch(Exception e) {
                     main.post(()->{
@@ -1666,7 +1664,7 @@ public final class MainActivity extends Ui {
                 if (!turn.isEmpty() && turn.equals(chat.turn) && chat.directInput) {
                     gap(body,6);
                     fill(body,button("Steer",GREEN,WHITE,()->{
-                        dialog.dismiss(); queueRequest(chat,item,"steer","",turn);
+                        dialog.dismiss(); queueRequest(chat,item,"steer",full.optString("text").trim().isEmpty()?"Queued attachment":full.optString("text"),turn);
                     }));
                 }
             }
@@ -1732,12 +1730,62 @@ public final class MainActivity extends Ui {
         }
     }
 
+    private record PendingSteer(JSONObject row,List<Attachment> files) {}
+
     private class Chat extends PagedScreen {
         final Markdown markdown=new Markdown(MainActivity.this);
         final View jump=icon("latest","Jump to latest",TEXT,this::jumpToLatest);
         boolean following=true, scrolling;
         int alignmentPasses;
         final FollowUps followUps = new FollowUps(this);
+        final LinkedHashMap<String,PendingSteer> steers;
+
+        void steerAccepted(String client,String expected,String text,List<Attachment> attached) {
+            sending=false;
+            showSteer(client,expected,text,attached);
+            buttons();
+            if (current!=this) return;
+            if (!subscribed() || !online) later(150);
+            else historyStep();
+        }
+
+        void showSteer(String client,String expected,String text,List<Attachment> attached) {
+            if (client.isEmpty()) return;
+            // Project an ordinary user bubble without changing the server history or its cursor.
+            Map<String,String> fields=new HashMap<>();
+            fields.put("role","user");
+            fields.put("sourceTurn",expected);
+            fields.put("text",text);
+            fields.put("id","pending:"+client);
+            fields.put("pendingSteer",client);
+            JSONObject row=new JSONObject(fields);
+            steers.put(client,new PendingSteer(row,attached));
+            refreshSteers();
+        }
+
+        void refreshSteers() {
+            rebuildRows();
+            rows.notifyDataSetChanged();
+            if (following && !scrolling) list.setSelection(list.getCount()-1);
+        }
+
+        void projectSteers() {
+            if (steers.isEmpty()) return;
+            for (JSONObject row:history) {
+                if (!"user".equals(row.optString("role"))) continue;
+                String client=row.optString("clientId");
+                PendingSteer pending=steers.get(client);
+                if (pending!=null && pending.row().optString("sourceTurn").equals(row.optString("sourceTurn")))
+                    steers.remove(client);
+            }
+            for (PendingSteer pending:steers.values()) {
+                String source=pending.row().optString("sourceTurn");
+                int at=rows.data.size();
+                while (at>0 && !source.equals(rows.data.get(at-1).optString("sourceTurn"))) at--;
+                if (at>0 || source.equals(turn)) rows.data.add(at==0?rows.data.size():at,pending.row());
+            }
+        }
+
         final Questions questions=new Questions(MainActivity.this,this::answer);
 
         final ChatAccess access=new ChatAccess(MainActivity.this,this::accessRequest);
@@ -1973,11 +2021,16 @@ public final class MainActivity extends Ui {
             return card;
         }
 
-        void attachmentStrip(LinearLayout parent,JSONObject item,JSONArray names,CardLayout layout) {
+        LinearLayout attachmentRow(LinearLayout parent) {
             HorizontalScrollView scroll=add(parent,new HorizontalScrollView(MainActivity.this),WRAP,WRAP,0);
             scroll.setHorizontalScrollBarEnabled(false);
             LinearLayout strip=box(true);
             scroll.addView(strip,WRAP,WRAP);
+            return strip;
+        }
+
+        void attachmentStrip(LinearLayout parent,JSONObject item,JSONArray names,CardLayout layout) {
+            LinearLayout strip=attachmentRow(parent);
             for(int n=0;n<names.length();n++) {
                 if(n>0) gap(strip,ATTACHMENT_GAP_DP);
                 storedCard(strip,item,n,names.optString(n,"File"),layout==CardLayout.BUBBLE,layout,null);
@@ -2373,6 +2426,7 @@ public final class MainActivity extends Ui {
                     tools.put(id,batch);
                 }
             }
+            projectSteers();
         }
         static final int REPLY_TOP_DP=2, MESSAGE_EDGE_DP=12;
         final Rows rows = new Rows() {
@@ -2426,7 +2480,16 @@ public final class MainActivity extends Ui {
                         while (end>0 && (Character.isWhitespace(text.charAt(end-1)) || Character.isSpaceChar(text.charAt(end-1)))) end--;
                         boolean hasBubble=reply!=null || end>0;
                         JSONArray attachments=msg.optJSONArray("attachments");
-                        if (attachments!=null && attachments.length()>0) {
+                        PendingSteer pending=steers.get(msg.optString("pendingSteer"));
+                        boolean localFiles=pending!=null && !pending.files().isEmpty();
+                        if (localFiles) {
+                            LinearLayout strip=attachmentRow(wrap);
+                            for (Attachment file:pending.files()) {
+                                if (strip.getChildCount()>0) gap(strip,ATTACHMENT_GAP_DP);
+                                fileCard(strip,file,null,CardLayout.MESSAGE,null);
+                            }
+                            gap(wrap,hasBubble?MESSAGE_EDGE_DP:5);
+                        } else if (attachments!=null && attachments.length()>0) {
                             attachmentStrip(wrap,msg,attachments,CardLayout.MESSAGE);
                             gap(wrap,hasBubble?MESSAGE_EDGE_DP:5);
                         }
@@ -2438,7 +2501,7 @@ public final class MainActivity extends Ui {
                         TextView bubble=label(text.substring(0,end),16,TEXT,false);
                         bubble.setBackground(shape(PALE,21,0)); padding(bubble,16,12);
                         selectableMessage(bubble);
-                        if (end>0 || attachments==null) add(wrap,bubble,WRAP,WRAP,0);
+                        if (end>0 || (attachments==null && !localFiles)) add(wrap,bubble,WRAP,WRAP,0);
                         messageBar(wrap,msg,true);
                     }
                     case "tool" -> {
@@ -2499,6 +2562,7 @@ public final class MainActivity extends Ui {
             super("Load earlier messages");
             id=creating?"newChat":summary.optString("id");
             if(creating) {mode="idle";online=true;videoFrames=true;}
+            steers=workspace.steers.computeIfAbsent(id,key->new LinkedHashMap<>());
             files=selections.computeIfAbsent(id,key->new ArrayList<>());
             LinearLayout top=fill(body,box(true)); padding(top,6,8);
             top.addView(icon("back","Recent chats",TEXT,MainActivity.this::back));
@@ -2723,6 +2787,15 @@ public final class MainActivity extends Ui {
             LinearLayout bar=fill(wrap,box(true));
             if (!user) wrap.setTag(new ReplyFooter(msg.optString("sourceTurn"),bar));
             bar.setGravity(Gravity.CENTER_VERTICAL | (user?Gravity.END:Gravity.START));
+            if (msg.has("pendingSteer")) {
+                boolean active=turn.equals(msg.optString("sourceTurn"));
+                add(bar,single(active?"Pending":"Unconfirmed",12,MUTED,false),WRAP,dp(42),0);
+                if (!active) add(bar,icon("clear","Dismiss unconfirmed message",MUTED,()->{
+                    steers.remove(msg.optString("pendingSteer"));
+                    refreshSteers();
+                }),dp(42),dp(42),0);
+                if (msg.optString("text").isEmpty()) return;
+            }
             long time=msg.optLong("timeMs");
             if (time>0) {
                 java.time.ZonedDateTime when=java.time.Instant.ofEpochMilli(time).atZone(java.time.ZoneId.systemDefault());
@@ -2950,8 +3023,9 @@ public final class MainActivity extends Ui {
             String requestId=UUID.randomUUID().toString();
             List<Attachment> selected=action.equals("send") || action.equals("steer") || action.equals("queue") ?
                 new ArrayList<>(files):changes==null?Collections.emptyList():new ArrayList<>(changes.added);
-            unsubscribe();
-            sending=true; actionVersion++; buttons();
+            boolean steering=action.equals("steer");
+            if (!steering) { unsubscribe(); actionVersion++; }
+            sending=true; buttons();
             submittingEdit=action.equals("edit");
             if (submittingEdit) {
                 reloadHistory=true;
@@ -2959,7 +3033,7 @@ public final class MainActivity extends Ui {
                 subtitle.setTextColor(MUTED);
             }
             rows.notifyDataSetChanged();
-            main.removeCallbacks(tick);
+            if (!steering) main.removeCallbacks(tick);
             Pc host=pc;
             Runnable submit=() -> {
                 boolean attempted=false;
@@ -2972,13 +3046,18 @@ public final class MainActivity extends Ui {
                     if(changes!=null && changes.changed())
                         payload.put("revision",changes.revision).put("removeAttachments",new JSONArray(changes.removed));
                     attempted=true;
-                    if (action.equals("edit")) LiveSocket.submitEdit(host,payload,Attachment.total(selected)>(8<<20)?
+                    JSONObject result;
+                    if (action.equals("edit")) { result=null; LiveSocket.submitEdit(host,payload,Attachment.total(selected)>(8<<20)?
                         System.nanoTime()+TimeUnit.SECONDS.toNanos(15):deadline);
-                    else host.post("/action",payload);
+                    } else result=host.post("/action",payload);
                     main.post(() -> {
                         if (current==null || pc!=host) return;
                         if (!action.equals("edit") && !text.isEmpty() && draft.getText().toString().equals(text)) draft.setText("");
                         if (!action.equals("edit") && !selected.isEmpty()) {files.removeAll(selected);showFiles();}
+                        if (steering) {
+                            steerAccepted(result.optString("steerId"),expected,text,selected);
+                            return;
+                        }
                         if (action.equals("stop")) stopping=expected;
                         if (action.equals("resume") || action.equals("edit")) following=true;
                         submitted();
@@ -3022,7 +3101,7 @@ public final class MainActivity extends Ui {
                 }
             };
             // History downloads can occupy every worker in the shared pool.
-            if (submittingEdit) new Thread(submit,"CoDirex-edit").start();
+            if (submittingEdit || steering) new Thread(submit,steering?"CoDirex-steer":"CoDirex-edit").start();
             else network.execute(submit);
         }
 
@@ -3193,7 +3272,7 @@ public final class MainActivity extends Ui {
                     if (!unavailable) followUps.update(id,reply.optJSONArray("queue"));
                     String warning=unavailable?"  ·  Queue unavailable":"";
                     String project=projectName(reply);
-                    subtitle.setText(status(mode)+warning+(project.isEmpty()?"":"  ·  "+project));
+                    subtitle.setText(ChatState.status(mode)+warning+(project.isEmpty()?"":"  ·  "+project));
                     subtitle.setTextColor(turn.isEmpty()?MUTED:GREEN);
                     access.reflectMode(reply.optString("permissionMode"));
                     boolean hasApproval=access.update(reply.optJSONArray("approvals"),turn);
@@ -3282,6 +3361,7 @@ public final class MainActivity extends Ui {
                 for (JSONObject m:messages.values()) {
                     JSONObject prior=history.get(i++);
                     if (!prior.optString("id").equals(m.optString("id")) ||
+                        !prior.optString("clientId").equals(m.optString("clientId")) ||
                         prior.optLong("timeMs")!=m.optLong("timeMs") ||
                         !prior.optString("changes").equals(m.optString("changes")) ||
                         prior.optBoolean("finalReply")!=m.optBoolean("finalReply") ||

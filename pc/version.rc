@@ -1,6 +1,6 @@
 #define MAJOR 0
 #define MINOR 3
-#define PATCH 6
+#define PATCH 7
 #define STRINGIFY(x) #x
 #define STR(x) STRINGIFY(x)
 #define VERSION_TEXT STR(MAJOR) "." STR(MINOR) "." STR(PATCH)

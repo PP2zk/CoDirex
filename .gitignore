@@ -1,3 +1,4 @@
+/.inspect/
 dist/*
 !dist/NOTICE.txt
 pc/*.exe

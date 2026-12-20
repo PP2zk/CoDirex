@@ -299,11 +299,12 @@ func (s *approvalState) pending(thread, turn string) []approvalCard {
 	return out
 }
 
-func (s *approvalState) desktopAnswered(key string) bool {
+func (s *approvalState) desktopAnswered(key string) (string, bool) {
 	s.Lock()
 	defer s.Unlock()
+	thread := s.requests[key].thread
 	delete(s.requests, key)
-	return slices.Contains(s.answered, key)
+	return thread, slices.Contains(s.answered, key)
 }
 
 var approvalExpired = errors.New("This approval has expired or was already answered.")

@@ -189,6 +189,7 @@ func (b *broker) observeQuestions(method, thread, turn, completed, itemType stri
 			var event struct{ Params struct{ Item item } }
 			if json.Unmarshal(line, &event) == nil {
 				s.observeItem(thread, turn, event.Params.Item)
+				b.broadcast(thread, "questions/changed")
 			}
 		}
 	case "item/tool/requestUserInput", "serverRequest/resolved":
@@ -256,6 +257,7 @@ func (b *broker) forwardDesktop(line []byte) error {
 			return b.toDesktop(object{"id": r.ID, "result": result})
 		}
 	}
+	b.residency.track(r.Method, r.ID, r.Params.ThreadID)
 	if b.paging.enabled.Load() {
 		if result := b.paging.request(r.Method, string(r.ID), r.Params.ThreadID, line); result != nil {
 			return b.toDesktop(object{"id": r.ID, "result": result})
@@ -275,7 +277,11 @@ func (b *broker) forwardDesktop(line []byte) error {
 	}
 	s := &b.questions
 	if r.Method == "" {
-		if b.approvals.desktopAnswered(string(r.ID)) {
+		thread, answered := b.approvals.desktopAnswered(string(r.ID))
+		if thread != "" {
+			b.broadcast(thread, "serverRequest/resolved")
+		}
+		if answered {
 			return nil
 		}
 		s.Lock()

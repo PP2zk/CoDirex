@@ -18,7 +18,7 @@ Start a task in the ChatGPT desktop app, step away, and approve a tool request f
 
 - **Keep your existing chats.** Launch ChatGPT with CoDirex once per desktop session. Open a recent conversation from your phone, even if you haven't opened it on the PC since restarting. CoDirex loads it on demand.
 - **Connect directly.** The free, open-source native Android app talks to your Windows companion over HTTPS and secure WebSockets. Use your LAN or private VPN. You don't need a CoDirex account, relay or separate server.
-- **Follow work as it happens.** Read live replies and activity titles, expand tool calls, inspect file changes and answer questions. Enable completion notifications or switch between paired PCs.
+- **Follow work as it happens.** Read live replies and activity titles, expand tool calls, inspect file changes and answer questions. Spot **Needs input** and **Needs approval** in Recent chats. Get background alerts for requests and completed replies, or switch between paired PCs.
 - **Change course from your phone.** Steer a running task, queue a follow-up or branch a chat. Preview files and add or remove attachments when editing queued or previously sent messages.
 - **Use your desktop settings.** Choose a model and reasoning effort from your PC's catalog, check usage limits and dictate a message with ChatGPT.
 
@@ -28,22 +28,24 @@ The companion also improves the desktop experience while your phone is disconnec
 
 CoDirex is an independent project unaffiliated with OpenAI. You need your own desktop installation and provider access. Provider requests, including title generation and dictation, can consume usage.
 
+When a compatible local Clash system proxy is enabled at launch, CoDirex offers to install the Windows Packet Filter driver and an on-demand helper, even before you open Skydive. Setup may briefly disconnect network adapters. It saves and restores matching network profiles. Forwarding starts only for a verified Skydive session. Turn off System Proxy before launch to skip proxy setup. See [installation, driver licensing and removal](pc/skydive/README.md).
+
 ## Before you connect
 
 Use Android 8+ and Windows x64 with the OpenAI.Codex desktop package. CoDirex checks the desktop modules and history format it needs. Updates can still break individual enhancements. If a tray warning appears, click the icon to review it or right-click to locate the log.
 
 For new chats, **Computer default** follows the desktop account's saved local permission choice, subject to project and policy restrictions. If the PC has **Full access** selected, a new phone-created chat can run commands without asking for approval. Choose **Read only** on the phone to restrict that chat.
 
-**Pair only a phone you trust with your computer.** A paired phone can read conversations, access files linked in chats, send tasks and answer approvals under your existing account and permissions. The default adapter selection includes active private IPv4 addresses, even on shared Wi-Fi, and Tailscale IPv4 addresses on Windows Tailscale Tunnel adapters. Choose a trusted adapter before launching. Do not forward port 8731 to the internet.
+**Pair only a phone you trust with your computer.** A paired phone can read conversations, access files linked in chats, send tasks and answer approvals under your existing account and permissions. The default adapter selection includes active private IPv4 addresses, even on shared Wi-Fi, and Tailscale IPv4 addresses on Windows Tailscale Tunnel adapters. Choose a trusted adapter before launching. On networks marked Public, setup can request administrator approval to allow the phone listener (default TCP 8731) for private IPv4 and CGNAT addresses and narrow the matching Windows-generated block for this executable. This approval also covers proxy setup when applicable. Do not forward port 8731 to the internet.
 
 ## First connection
 
 1. Download the Windows ZIP, Android APK and SHA256SUMS.txt from the same release. Compare the hashes with `Get-FileHash` in PowerShell. The Windows programs are unsigned.
-2. Extract the ZIP to a permanent folder. From that folder run `.\CoDirexLauncher.exe -Install` in PowerShell to add two Start menu shortcuts. Keep the executables, icons and notices together.
+2. Extract the ZIP to a permanent folder. From that folder run `.\CoDirexLauncher.exe -Install` in PowerShell to add two Start menu shortcuts. Keep the executables, CoDirexRoute.dll, icons and notices together.
 3. Open **CoDirex Settings** and check the network selection. Save any work and quit ChatGPT completely. Start **ChatGPT with CoDirex** and note the reachable IPv4 address and port.
    For Tailscale, connect both devices to your tailnet before launching CoDirex and use the PC’s Tailscale IPv4 address.
 4. Install the APK. Enter the PC address and port (default **8731**) on your phone and tap **Connect**. On the PC, enter the six-digit PIN shown on your phone within two minutes. Cancel unsolicited pairing requests.
-5. Try a disposable chat first. Open **Settings** on Android to enable completion notifications. If alerts arrive late, use **Battery settings** to review background usage. On HyperOS, choose **No restrictions** under Battery saver. If your phone offers **Autostart settings**, allow CoDirex to start in the background. Check lock-screen privacy if conversation titles are sensitive.
+5. Try a disposable chat first. Open **Settings** on Android to enable chat notifications. Background questions and approvals use the **Completed chats** channel. Tap a notification to open the chat. If alerts arrive late, use **Battery settings** to review background usage. On HyperOS, choose **No restrictions** under Battery saver. If your phone offers **Autostart settings**, allow CoDirex to start in the background. Check lock-screen privacy if conversation titles are sensitive.
 
 ## Operation and recovery
 
@@ -59,7 +61,7 @@ For new chats, **Computer default** follows the desktop account's saved local pe
 
 ## Build and test
 
-On Windows x64, install Go 1.26, GNU windres for MinGW x64 and the .NET Framework 4.x C# compiler with WPF and Windows PowerShell. Use Node.js for the JavaScript tests. See the [Android build instructions](android/README.md) for Gradle and SDK versions.
+Prepare the [native helper build inputs](pc/skydive/README.md) first. On Windows x64, install Go 1.26, GNU windres for MinGW x64 and the .NET Framework 4.x C# compiler with WPF and Windows PowerShell. Use Node.js for the JavaScript tests. See the [Android build instructions](android/README.md) for Gradle and SDK versions.
 
 ```powershell
 cd pc
@@ -78,4 +80,4 @@ Set DIRECT_TEST_CLI to the matching desktop CLI executable for isolated integrat
 
 [Report a vulnerability privately](https://github.com/PP2zk/CoDirex/security/advisories/new). Keep PINs, tokens, private chats and personal paths out of public issues.
 
-CoDirex is [MIT licensed](LICENSE). Preserve [Windows notices](dist/NOTICE.txt) and [Android notices](android/app/src/main/assets) with redistributions. ChatGPT and Codex belong to their respective owners and are distributed separately.
+CoDirex is [MIT licensed](LICENSE). The separately downloaded Windows Packet Filter driver has [its own license](https://www.ntkernel.com/windows-packet-filter/licensing/). Preserve the bundled NDISAPI and GSL license files, [Windows notices](dist/NOTICE.txt) and [Android notices](android/app/src/main/assets) with redistributions. ChatGPT and Codex belong to their respective owners and are distributed separately.

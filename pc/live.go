@@ -35,11 +35,13 @@ func (b *broker) broadcast(id, method string) {
 	switch method {
 	case "item/agentMessage/delta":
 		text, chatOnly = true, true
-	case "item/commandExecution/requestApproval", "item/permissions/requestApproval", "item/fileChange/requestApproval", "thread/settings/updated", "item/tool/requestUserInput", "serverRequest/resolved", "questions/changed", "thread/compacted", "item/started", "item/completed", "thread/queue/changed", "thread/prediction/updated", "turn/plan/updated", "turn/diff/updated":
+	case commandApproval, permissionsApproval, fileApproval, "item/tool/requestUserInput", "serverRequest/resolved", "questions/changed", "thread/status/changed", "thread/closed", "thread/archived", "thread/reverted":
+		b.signalWatchers()
+	case "thread/settings/updated", "thread/compacted", "item/started", "item/completed", "thread/queue/changed", "thread/prediction/updated", "turn/plan/updated", "turn/diff/updated":
 		chatOnly = true
 	case "turn/completed", "thread/readState/changed", "phone/action", "thread/started", "thread/rollback", "thread/rolledBack":
 		settle = true
-	case "project/changed", "thread/project/updated", "thread/status/changed", "turn/started", "thread/name/updated", "thread/archived", "thread/unarchived", "thread/closed", "thread/metadata/updated":
+	case "project/changed", "thread/project/updated", "turn/started", "thread/name/updated", "thread/unarchived", "thread/metadata/updated":
 	default:
 		return
 	}
@@ -197,7 +199,7 @@ func (a api) liveSocket(parent context.Context, c *websocket.Conn, b *broker, to
 			}
 			if warmOnEntry && frame["id"] == q.ID && frame["slice"] == true {
 				warmOnEntry = false
-				go requestWarmup(ctx, a.questionPipe, q.ID)
+				go b.requestWarmup(ctx, a.questionPipe, q.ID)
 			}
 		}
 	}

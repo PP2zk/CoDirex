@@ -61,22 +61,82 @@ func (w *warmSession) record(id string) {
 	}
 	w.Lock()
 	defer w.Unlock()
+	delete(w.pending, id)
 	if w.loaded == nil || w.loaded[id] {
 		return
 	}
 	w.loaded[id] = true
-	delete(w.pending, id)
 	if w.file != nil {
 		w.file.WriteString(id + "\n")
 	}
 }
-func (w *warmSession) skip(id string) bool {
+func (w *warmSession) skip(id string, unloaded bool) bool {
 	w.Lock()
 	defer w.Unlock()
-	return w.loaded == nil || w.loaded[id] || time.Now().Before(w.pending[id])
+	return w.loaded == nil || (w.loaded[id] && !unloaded) || time.Now().Before(w.pending[id])
 }
 
-func requestWarmup(parent context.Context, pipe, id string) {
+// Only track requests from Desktop stdin. Phone reads and other app-server
+// clients cannot establish whether Desktop still owns the local history.
+type residencyRequest struct{ thread, method string }
+type desktopResidency struct {
+	sync.Mutex
+	pending  map[string]residencyRequest
+	unloaded map[string]bool
+}
+
+func (r *desktopResidency) track(method string, id json.RawMessage, thread string) {
+	if (method != "thread/unsubscribe" && method != "thread/resume") || !uuid.MatchString(thread) || string(id) == "null" {
+		return
+	}
+	r.Lock()
+	defer r.Unlock()
+	if r.pending == nil || len(r.pending) >= 256 {
+		r.pending = make(map[string]residencyRequest)
+	}
+	r.pending[string(id)] = residencyRequest{thread, method}
+}
+
+func (r *desktopResidency) reply(line []byte) {
+	r.Lock()
+	defer r.Unlock()
+	if len(r.pending) == 0 {
+		return
+	}
+	var msg struct {
+		ID     json.RawMessage
+		Method string
+		Result struct {
+			Status string
+			Thread struct{ ID string }
+		}
+	}
+	if json.Unmarshal(line, &msg) != nil || msg.Method != "" {
+		return
+	}
+	key := string(msg.ID)
+	q, ok := r.pending[key]
+	if !ok {
+		return
+	}
+	delete(r.pending, key)
+	if q.method == "thread/unsubscribe" && msg.Result.Status == "unsubscribed" {
+		if r.unloaded == nil {
+			r.unloaded = make(map[string]bool)
+		}
+		r.unloaded[q.thread] = true
+	} else if q.method == "thread/resume" && msg.Result.Thread.ID == q.thread {
+		delete(r.unloaded, q.thread)
+	}
+}
+
+func (r *desktopResidency) needsResume(id string) bool {
+	r.Lock()
+	defer r.Unlock()
+	return r.unloaded[id]
+}
+
+func (b *broker) requestWarmup(parent context.Context, pipe, id string) {
 	ctx, cancel := context.WithTimeout(parent, 3*time.Second)
 	defer cancel()
 	conn, err := winio.DialPipeContext(ctx, pipe)
@@ -89,17 +149,19 @@ func requestWarmup(parent context.Context, pipe, id string) {
 	deadline, _ := ctx.Deadline()
 	conn.SetDeadline(deadline)
 	enc := json.NewEncoder(conn)
-	if enc.Encode(editInput{ID: id, Warmup: true}) != nil {
+	unloaded := b.residency.needsResume(id)
+	if enc.Encode(editInput{ID: id, Warmup: true, Unloaded: unloaded}) != nil {
 		return
 	}
 	var ready string
-	if json.NewDecoder(conn).Decode(&ready) == nil && ready == "open" && ctx.Err() == nil {
+	if json.NewDecoder(conn).Decode(&ready) == nil && ready == "open" && ctx.Err() == nil && (!unloaded || b.residency.needsResume(id)) {
 		enc.Encode("open")
 	}
 }
 
-func (d *desktopPipe) warmOnce(parent context.Context, c net.Conn, id string, open func(string) error) {
-	if d.warm.skip(id) {
+func (d *desktopPipe) warmOnce(parent context.Context, c net.Conn, id string, unloaded bool, open func(string) error) {
+	// An unload expires the per-launch shortcut, not an outstanding navigation.
+	if d.warm.skip(id, unloaded) {
 		return
 	}
 	ctx, cancel := context.WithTimeout(parent, 1500*time.Millisecond)
@@ -122,12 +184,12 @@ func (d *desktopPipe) warmOnce(parent context.Context, c net.Conn, id string, op
 		return
 	}
 	var reply string
-	if json.NewDecoder(c).Decode(&reply) != nil || reply != "open" || ctx.Err() != nil || d.warm.skip(id) {
+	if json.NewDecoder(c).Decode(&reply) != nil || reply != "open" || ctx.Err() != nil || d.warm.skip(id, unloaded) {
 		return
 	}
 	if open(id) == nil {
 		d.warm.Lock()
-		if !d.warm.loaded[id] {
+		if unloaded || !d.warm.loaded[id] {
 			d.warm.pending[id] = time.Now().Add(editTimeout)
 		}
 		d.warm.Unlock()

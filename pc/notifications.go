@@ -3,8 +3,10 @@ package main
 import (
 	"context"
 	"crypto/sha256"
+	"fmt"
 	"golang.org/x/sys/windows"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -12,6 +14,38 @@ import (
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
 )
+
+// Async questions can coexist with a running agent. Both feeds need
+// request identities, never the prompt text, command or approval token.
+func (b *broker) attachAttention(row object, t thread) {
+	flags := slices.Clone(t.Status.ActiveFlags)
+	var keys []string
+	add := func(flag, turn, id string) {
+		if !slices.Contains(flags, flag) {
+			flags = append(flags, flag)
+		}
+		keys = append(keys, fmt.Sprintf("%x", sha256.Sum256([]byte(flag+"\x00"+turn+"\x00"+id))))
+	}
+	b.questions.Lock()
+	for _, p := range b.questions.forms[t.ID] {
+		if p.claimed == "" {
+			add("waitingOnUserInput", p.Turn, p.ID)
+		}
+	}
+	b.questions.Unlock()
+	b.approvals.Lock()
+	for _, a := range b.approvals.requests {
+		if a.thread == t.ID {
+			add("waitingOnApproval", a.turn, a.ID)
+		}
+	}
+	b.approvals.Unlock()
+	if len(keys) > 0 {
+		slices.Sort(keys)
+		row["inputKeys"] = keys
+		row["activeFlags"] = flags
+	}
+}
 
 type completionEvent struct {
 	thread, turn string
@@ -196,6 +230,12 @@ func (a api) pushCompletions(parent context.Context, conn *websocket.Conn, token
 	rows := page["data"].([]object)
 	for i, row := range rows {
 		rows[i] = object{"id": row["id"], "title": row["title"]}
+		rows[i]["status"] = row["status"]
+		for _, key := range []string{"activeFlags", "inputKeys"} {
+			if v, ok := row[key]; ok {
+				rows[i][key] = v
+			}
+		}
 		if id, ok := row["completion"]; ok {
 			rows[i]["completion"] = id
 			rows[i]["completedAt"] = row["completedAt"]

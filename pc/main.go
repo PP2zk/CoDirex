@@ -33,6 +33,7 @@ type response struct {
 // approvals and requests for user input, still go to the original desktop.
 type broker struct {
 	paging          desktopHistory
+	residency desktopResidency
 	desktopWrite    sync.Mutex
 	previewCommand  func(context.Context) *exec.Cmd
 	usageListeners  sync.Map
@@ -436,6 +437,7 @@ func run(real string, args []string, addr string) error {
 		if b.consume(line) {
 			return nil
 		}
+		b.residency.reply(line)
 		b.paging.reply(line)
 		if ready, failure := init.reply(line); failure != nil {
 			report("CoDirex unavailable: " + failure.Error())

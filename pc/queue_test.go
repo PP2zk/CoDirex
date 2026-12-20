@@ -78,6 +78,49 @@ func (f *queueFixture) call(_ context.Context, method string, p object, out any)
 	return json.Unmarshal(raw, out)
 }
 
+type steerFixture struct {
+	queueFixture
+	ids []string
+}
+
+func (*steerFixture) live(string, string) object { return nil }
+func (f *steerFixture) call(ctx context.Context, method string, p object, out any) error {
+	switch method {
+	case "turn/steer":
+		if p["expectedTurnId"] != "current" {
+			return errors.New("wrong turn")
+		}
+		f.ids = append(f.ids, p["clientUserMessageId"].(string))
+		return nil
+	case "thread/items/list":
+		return json.Unmarshal([]byte(`{"data":[{"turnId":"current","item":{"type":"userMessage","id":"u","clientId":"11111111-1111-1111-1111-111111111111","content":[{"type":"text","text":"same"}]}}]}`), out)
+	}
+	return f.queueFixture.call(ctx, method, p, out)
+}
+
+func TestSteerBeforeHistoryEcho(t *testing.T) {
+	f := &steerFixture{}
+	s := service{rpc: f}
+	for i, id := range []string{queueThread, "22222222-2222-2222-2222-222222222222"} {
+		q := request{ID: queueThread, TurnID: "current", Action: "steer", RequestID: id, Text: "same"}
+		ack, err := s.action(t.Context(), q)
+		if err != nil || ack["steerId"] != id || len(f.ids) != i+1 || f.ids[i] != id {
+			t.Fatal(err, ack, f.ids)
+		}
+		if _, err = s.action(t.Context(), q); err == nil {
+			t.Fatal("replayed steer")
+		}
+	}
+	page, err := s.chatPage(t.Context(), request{ID: queueThread}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := page["messages"].([]object)
+	if len(rows) != 1 || rows[0]["clientId"] != queueThread || rows[0]["sourceTurn"] != "current" {
+		t.Fatal(rows)
+	}
+}
+
 func TestQueueSteer(t *testing.T) {
 	for _, failure := range []string{"success", "claimed", "stale", "externalEdit", "steer", "delete"} {
 		t.Run(failure, func(t *testing.T) {
@@ -89,7 +132,10 @@ func TestQueueSteer(t *testing.T) {
 			if failure == "stale" {
 				q.TurnID = "previous"
 			}
-			_, err := s.queueAction(t.Context(), q)
+			ack, err := s.queueAction(t.Context(), q)
+			if failure == "success" && ack["steerId"] != "phone" {
+				t.Fatal(ack)
+			}
 			if (err != nil) != (failure != "success") {
 				t.Fatal(err)
 			}

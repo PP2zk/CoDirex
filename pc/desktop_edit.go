@@ -47,6 +47,7 @@ type editInput struct {
 	receipt                      *editReceipt
 	ID, TurnID, HeadID, Text     string
 	Prediction, Activity, Warmup bool
+	Unloaded                     bool          `json:",omitempty"`
 	Composer                     *composerTask `json:",omitempty"`
 	PredictionAttempt            bool          `json:",omitempty"`
 	PredictionScope              bool          `json:",omitempty"`
@@ -184,6 +185,7 @@ func launchDesktop() error {
 	defer d.warm.close()
 	defer cancel()
 	go d.observeWindows(ctx)
+	go d.watchSkydive(ctx)
 	go func() {
 		for {
 			c, err := ln.Accept()
@@ -373,7 +375,7 @@ func (d *desktopPipe) handle(c net.Conn) {
 	}
 	if input.Warmup {
 		// This handler is serialized with desktop edits and question submissions.
-		d.warmOnce(ctx, c, input.ID, openChat)
+		d.warmOnce(ctx, c, input.ID, input.Unloaded, openChat)
 		return
 	}
 	if input.Voice != nil {

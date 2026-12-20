@@ -234,6 +234,7 @@ for ($n=0; $n -lt 180; $n++) {
                 }
             }
         }
+        $global:CoDirexPhoneReady = $true
         Write-Output "Ready. Listening on port $Port. Run CoDirexLauncher.exe -Check for details."
         return
     }

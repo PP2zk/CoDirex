@@ -9,6 +9,56 @@ using System.Windows.Forms;
 
 [assembly: AssemblyTitle("ChatGPT with CoDirex")]
 
+// UIAccess processes can deny Process.Handle and omit the path in WMI.
+// Pin the instance with limited query and wait rights through shutdown.
+public sealed class CoDirexSkydive : WaitHandle {
+    [DllImport("kernel32.dll", SetLastError=true)]
+    static extern Microsoft.Win32.SafeHandles.SafeWaitHandle OpenProcess(int rights, bool inherit, int pid);
+    [DllImport("kernel32.dll", CharSet=CharSet.Unicode)]
+    static extern bool QueryFullProcessImageName(Microsoft.Win32.SafeHandles.SafeWaitHandle handle,
+        int flags, System.Text.StringBuilder path, ref int size);
+    [DllImport("kernel32.dll")]
+    static extern bool GetProcessTimes(Microsoft.Win32.SafeHandles.SafeWaitHandle handle,
+        out long created, out long exited, out long kernel, out long user);
+    [DllImport("kernel32.dll")]
+    static extern bool TerminateProcess(Microsoft.Win32.SafeHandles.SafeWaitHandle handle, uint status);
+
+    readonly int pid;
+    readonly bool force;
+    private CoDirexSkydive(int id, bool allowForce) {
+        pid = id;
+        force = allowForce;
+        SafeWaitHandle = OpenProcess(0x100000 | 0x1000 | (force ? 1 : 0), false, pid);
+    }
+
+    public static CoDirexSkydive Match(int id, DateTime started, string expected, bool allowForce) {
+        var target = new CoDirexSkydive(id, allowForce);
+        int size = 32768;
+        var path = new System.Text.StringBuilder(size);
+        long created, exited, kernel, user;
+        if (!target.SafeWaitHandle.IsInvalid &&
+            QueryFullProcessImageName(target.SafeWaitHandle, 0, path, ref size) &&
+            String.Equals(path.ToString(), expected, StringComparison.OrdinalIgnoreCase) &&
+            GetProcessTimes(target.SafeWaitHandle, out created, out exited, out kernel, out user) &&
+            Math.Abs(created - started.ToFileTimeUtc()) < 10 && !target.WaitOne(0)) return target;
+        target.Dispose();
+        return null;
+    }
+
+    public bool CloseCompanion() {
+        if (WaitOne(0)) return true;
+        try {
+            using (var process = System.Diagnostics.Process.GetProcessById(pid)) {
+                process.CloseMainWindow();
+            }
+        } catch (ArgumentException) { return WaitOne(0); }
+        catch (InvalidOperationException) { if (WaitOne(0)) return true; }
+        if (WaitOne(4000)) return true;
+        if (!force) return false;
+        return (TerminateProcess(SafeWaitHandle, 1) && WaitOne(5000)) || WaitOne(0);
+    }
+}
+
 // Register only the verified Electron host, never files, services or a process tree.
 public static class CoDirexUpdate {
     [StructLayout(LayoutKind.Sequential, Pack = 4)]
@@ -75,6 +125,11 @@ internal static class Launcher {
 
     [STAThread]
     static int Main(string[] args) {
+        int parent;
+        if (args.Length == 1 && args[0] == "-SetupPhoneFirewall") return SkydiveRoute.SetupPhoneFirewall(true);
+        if (args.Length == 2 && args[0] == "-StartSkydive" && Int32.TryParse(args[1], out parent)) return SkydiveRoute.Start(parent);
+        if (args.Length == 1 && args[0] == "-InstallSkydive") return SkydiveRoute.Install(false);
+        if (args.Length == 1 && args[0] == "-RemoveSkydive") return SkydiveRoute.Install(true);
         if (args.Length == 1 && args[0] == "-EnhancementTray") return EnhancementTray.Run(false);
         if (args.Length == 1 && args[0] == "-TrayDemo") return EnhancementTray.Run(true);
         if (args.Length == 1 && args[0] == "-PairPhone") return PairWindow.Run();
@@ -138,6 +193,8 @@ internal static class Launcher {
                 var output = ps.AddCommand("Out-String").Invoke<string>();
                 if (ps.HadErrors && ps.Streams.Error.Count != 0)
                     throw new Exception(ps.Streams.Error[0].ToString());
+                if (Object.Equals(runspace.SessionStateProxy.GetVariable("CoDirexPhoneReady"),true))
+                    return SkydiveRoute.SetupOnLaunch();
                 if (mode == "-check" || mode == "-install" || mode == "-resetpairing")
                     Report(String.Join("", output).Trim(), false);
             }

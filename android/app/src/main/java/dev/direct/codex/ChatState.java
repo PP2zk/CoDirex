@@ -12,6 +12,17 @@ final class ChatState {
                        : "Reconnect to this chat before attaching files.";
     }
 
+    static String status(String value) {
+        return switch(value) {
+            case "active" -> "Working";
+            case "waitingOnApproval" -> "Needs approval";
+            case "bothPending" -> "Needs approval and input";
+            case "waitingOnUserInput" -> "Needs input";
+            case "systemError" -> "Error";
+            case "notLoaded", "idle" -> "Idle";
+            default -> "Unknown";
+        };
+    }
     static boolean pending(String mode) {
         return "waitingOnApproval".equals(mode) || "waitingOnUserInput".equals(mode) || "bothPending".equals(mode);
     }

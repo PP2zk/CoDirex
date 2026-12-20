@@ -2,6 +2,7 @@ package dev.direct.codex;
 
 import android.app.*;
 import android.content.Intent;
+import android.view.View;
 import android.widget.*;
 import java.lang.reflect.*;
 import java.util.*;
@@ -23,6 +24,35 @@ final class ReplyReadCheck {
     private static void check(boolean ok,String msg) {
         if (!ok) throw new AssertionError(msg);
     }
+    @SuppressWarnings("unchecked")
+    static void checkRequestRows(Instrumentation test) throws Exception {
+        MainActivity ui=(MainActivity)test.startActivitySync(new Intent(test.getTargetContext(),MainActivity.class)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        FutureTask<Void> render=new FutureTask<>(()->{
+            field(ui,"pc").set(ui,new Pc("127.0.0.1:8731","fixture",new byte[]{1,2,3}));
+            var ctor=Class.forName(MainActivity.class.getName()+"$Threads").getDeclaredConstructor(MainActivity.class);
+            ctor.setAccessible(true);
+            Object screen=ctor.newInstance(ui);
+            BaseAdapter rows=(BaseAdapter)field(screen,"rows").get(screen);
+            JSONObject item=new JSONObject().put("id","thread").put("title","Example").put("status","active");
+            ((List<JSONObject>)field(rows,"data").get(rows)).add(item);
+            for(String label:List.of("Needs input","Needs approval","Needs approval and input","Working")) {
+                var flags=new org.json.JSONArray();
+                if(label.contains("input")) flags.put("waitingOnUserInput");
+                if(label.contains("approval")) flags.put("waitingOnApproval");
+                item.put("activeFlags",flags);
+                View row=rows.getView(0,null,new ListView(ui));
+                ArrayList<View> hits=new ArrayList<>();
+                row.findViewsWithText(hits,label,View.FIND_VIEWS_WITH_TEXT);
+                check(hits.size()==1,"Missing list status "+label);
+            }
+            ui.finish();
+            return null;
+        });
+        test.runOnMainSync(render);
+        render.get();
+    }
+
     private static void checkDot(Instrumentation test, MainActivity ui,String turn,boolean expected) throws Exception {
         FutureTask<Void> render=new FutureTask<>(()->{
             var ctor=Class.forName(MainActivity.class.getName()+"$Threads").getDeclaredConstructor(MainActivity.class);
@@ -818,6 +848,45 @@ final class ReplyReadCheck {
                 var history=(List<JSONObject>)field(chat,"history").get(chat);
                 BaseAdapter timeline=(BaseAdapter)field(chat,"rows").get(chat);
                 int original=history.size();
+                Method accepted=chat.getClass().getDeclaredMethod("steerAccepted",String.class,String.class,String.class,List.class);
+                accepted.setAccessible(true);
+                Method render=chat.getClass().getDeclaredMethod("rebuildRows");
+                render.setAccessible(true);
+                String priorTurn=(String)field(chat,"turn").get(chat);
+                String turn="auto-compact";
+                field(chat,"turn").set(chat,turn);
+                int beforeSteer=timeline.getCount();
+                for (String id:List.of("one","two")) {
+                    field(chat,"sending").setBoolean(chat,true);
+                    accepted.invoke(chat,id,turn,"same",List.of());
+                    check(!field(chat,"sending").getBoolean(chat),"steer ack frees composer");
+                    int last=timeline.getCount()-1;
+                    check(id.equals(((JSONObject)timeline.getItem(last)).optString("pendingSteer")),"inline steer order");
+                    View bubble=timeline.getView(last,null,new ListView(ui));
+                    ArrayList<View> hits=new ArrayList<>();
+                    bubble.findViewsWithText(hits,"same",View.FIND_VIEWS_WITH_TEXT);
+                    bubble.findViewsWithText(hits,"Pending",View.FIND_VIEWS_WITH_TEXT);
+                    check(hits.size()==2,"missing pending bubble or status");
+                }
+                check(timeline.getCount()==beforeSteer+2 && history.size()==original,"pending must stay outside native history");
+                var reopen=chat.getClass().getDeclaredConstructor(MainActivity.class,JSONObject.class);
+                reopen.setAccessible(true);
+                Object reopened=reopen.newInstance(ui,new JSONObject().put("id",field(chat,"id").get(chat)));
+                field(reopened,"turn").set(reopened,turn);
+                render.invoke(reopened);
+                check(((BaseAdapter)field(reopened,"rows").get(reopened)).getCount()==2,"lost pending steers on reopen");
+                history.add(new JSONObject().put("role","user").put("sourceTurn","other").put("clientId","one"));
+                render.invoke(chat);
+                Map<?,?> waiting=(Map<?,?>)field(chat,"steers").get(chat);
+                check(waiting.size()==2,"wrong turn matched");
+                for (String id:List.of("one","two")) {
+                    history.add(new JSONObject().put("role","user").put("id","server-"+id).put("text","same").put("sourceTurn",turn).put("clientId",id));
+                    render.invoke(chat);
+                    check(!waiting.containsKey(id) && timeline.getCount()==beforeSteer+3,"duplicate steer on echo");
+                }
+                history.subList(original,history.size()).clear();
+                field(chat,"turn").set(chat,priorTurn);
+                render.invoke(chat);
                 for (int n=0;n<3;n++) history.add(new JSONObject().put("role","tool")
                     .put("id","call"+n).put("sourceTurn","phase-test").put("text","test")
                     .put("activityGroup",n==0?"other":"local:call1")

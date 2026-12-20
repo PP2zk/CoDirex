@@ -154,17 +154,39 @@ function Assert-CoDirexProcess($process, $instance) {
     }
 }
 
+function Get-CoDirexSkydive($Instances, [bool]$AllowForce) {
+    $sessionId = [Diagnostics.Process]::GetCurrentProcess().SessionId
+    $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    foreach ($instance in $Instances) {
+        if ($instance.Name -notin 'ChatGPT.exe','Codex.exe') { continue }
+        $expected = Join-Path (Split-Path -Parent $instance.ExecutablePath) 'resources\skydive\Skydive.exe'
+        $filter = "Name='Skydive.exe' AND ParentProcessId=$($instance.ProcessId) AND SessionId=$sessionId"
+        foreach ($row in (CimCmdlets\Get-CimInstance Win32_Process -Filter $filter)) {
+            if (!$row.CreationDate -or $row.CreationDate -lt $instance.CreationDate) { continue }
+            $owner = (Invoke-CimMethod -InputObject $row -MethodName GetOwnerSid -ErrorAction SilentlyContinue).Sid
+            if ($owner -ne $sid) { continue }
+            $match = [CoDirexSkydive]::Match($row.ProcessId, $row.CreationDate, $expected, $AllowForce)
+            if ($match) { $match }
+        }
+    }
+}
+
 function Request-CoDirexExit($Instances, $Status) {
     $ids = ($Instances.ProcessId | Sort-Object) -join ', '
-    if (!(Confirm-CoDirexExit "ChatGPT is already running (PID $ids).`n`n$Status`n`nRestart ChatGPT with CoDirex?`n`nCoDirex will close the listed instances and force quit any that stay open. Active tasks may stop and unsaved work may be lost.")) { return $false }
+    if (!(Confirm-CoDirexExit "ChatGPT is already running (PID $ids).`n`n$Status`n`nRestart ChatGPT with CoDirex?`n`nCoDirex will close the listed instances and their Skydive companions and force quit any that stay open. Active tasks may stop and unsaved work may be lost.")) { return $false }
 
     $targets = @()
+    $companions = @()
     try {
         foreach ($instance in $Instances) {
             $process = [Diagnostics.Process]::GetProcessById($instance.ProcessId)
             $targets += $process
             # Keep the verified handle through both exit attempts to guard against PID reuse.
             Assert-CoDirexProcess $process $instance
+        }
+        $companions = @(Get-CoDirexSkydive $Instances $true)
+        foreach ($companion in $companions) {
+            if (!$companion.CloseCompanion()) { throw 'Skydive did not exit. Restart cancelled.' }
         }
         foreach ($process in $targets) {
             if (!$process.HasExited) { [void]$process.CloseMainWindow() }
@@ -176,6 +198,7 @@ function Request-CoDirexExit($Instances, $Status) {
         }
         return $true
     } finally {
+        foreach ($companion in $companions) { $companion.Dispose() }
         foreach ($process in $targets) { $process.Dispose() }
     }
 }
@@ -212,6 +235,15 @@ function Exit-CoDirexUpdateHost($Instance, $State, $Attempt) {
         $claim = Join-Path $State 'last-update-attempt.txt'
         if ((Test-Path -LiteralPath $claim) -and (Get-Content -LiteralPath $claim -Raw).Trim() -eq $Attempt) { return $false }
         Set-Content -LiteralPath $claim -Value $Attempt -Encoding ASCII
-        return [CoDirexUpdate]::RequestExit($process)
+        $companions = @(Get-CoDirexSkydive @($Instance) $false)
+        try {
+            if (![CoDirexUpdate]::RequestExit($process)) { return $false }
+            foreach ($companion in $companions) {
+                if (!$companion.CloseCompanion()) { return $false }
+            }
+            return $true
+        } finally {
+            foreach ($companion in $companions) { $companion.Dispose() }
+        }
     } finally { $process.Dispose() }
 }

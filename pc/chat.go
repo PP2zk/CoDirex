@@ -206,6 +206,9 @@ func (s *service) listSince(ctx context.Context, q request, since int64) (object
 	rows := make([]object, 0, len(res.Data))
 	for _, t := range res.Data {
 		row := t.view()
+		if b, ok := s.rpc.(*broker); ok && t.Status.Type == "active" {
+			b.attachAttention(row, t)
+		}
 		row["projectName"] = names[t.ProjectID]
 		state := res.ReadStates[t.ID]
 		eligible := q.phoneReads || state.unread()
@@ -532,6 +535,9 @@ func (s *service) readTurnItems(ctx context.Context, id, turnID string, opening 
 				}
 				m["sourceTurn"] = e.TurnID
 				if m["role"] == "user" {
+					if e.Item.ClientID != "" {
+						m["clientId"] = e.Item.ClientID
+					}
 					addFilePreviews(m, id, e.Item.Content)
 					m["timeMs"] = e.StartedAtMs
 					candidate = m
@@ -888,6 +894,9 @@ func (s *service) action(ctx context.Context, q request) (object, error) {
 	s.seen[q.RequestID] = time.Now()
 	if err := s.call(ctx, method, p, nil); err != nil {
 		return nil, err
+	}
+	if q.Action == "steer" {
+		return object{"ok": true, "steerId": q.RequestID}, nil
 	}
 	return object{"ok": true}, nil
 }

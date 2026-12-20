@@ -271,6 +271,9 @@ func (s *service) queueAction(ctx context.Context, q request) (object, error) {
 	if path != "" && os.Remove(path) != nil {
 		return nil, errors.New("Check the chat. The recovery copy could not be removed.")
 	}
+	if q.Action == "steer" {
+		return object{"ok": true, "steerId": target.ClientUserMessageID}, nil
+	}
 	return object{"ok": true}, nil
 }
 

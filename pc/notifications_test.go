@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -25,6 +26,7 @@ type notificationFixture struct {
 	completed     atomic.Int64
 	calls         atomic.Int32
 	outsideRecent bool
+	active        bool
 }
 
 func (f *notificationFixture) Write(line []byte) (int, error) {
@@ -62,7 +64,11 @@ func (f *notificationFixture) Write(line []byte) (int, error) {
 				break
 			}
 		}
-		result["data"] = []object{{"id": fixtureThread, "name": "Socket test", "status": object{"type": "idle"}, "cwd": "private"}}
+		mode := "idle"
+		if f.active {
+			mode = "active"
+		}
+		result["data"] = []object{{"id": fixtureThread, "name": "Socket test", "status": object{"type": mode}, "cwd": "private"}}
 		if f.unread.Load() {
 			result["readStates"] = object{fixtureThread: object{"firstUnread": object{"type": "turn"}}}
 		}
@@ -205,6 +211,69 @@ func TestNotificationSocket(t *testing.T) {
 	if _, _, err := c.Read(ctx); err == nil || ctx.Err() != nil {
 		t.Fatal("revoked connection remained open")
 	}
+}
+
+func TestPendingFeed(t *testing.T) {
+	f := &notificationFixture{active: true}
+	f.b = newBroker(f)
+	hash := sha256.Sum256([]byte("phone"))
+	a := api{&service{rpc: f.b}, &pairing{identity: identity{Devices: []device{{Digest: hash[:]}}}}}
+	ts := httptest.NewTLSServer(a)
+	defer ts.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	defer cancel()
+	headers := http.Header{"Authorization": {"Bearer phone"}}
+	headers.Set("X-CoDirex-Notify-Since", "0")
+	headers.Set("X-CoDirex-Turn-Events", "1")
+	c, _, err := websocket.Dial(ctx, "wss"+strings.TrimPrefix(ts.URL, "https")+"/notifications", &websocket.DialOptions{HTTPClient: ts.Client(), HTTPHeader: headers})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.CloseNow()
+	read := func(want int) {
+		t.Helper()
+		var msg struct {
+			Data []struct{ ActiveFlags, InputKeys []string }
+		}
+		if err := wsjson.Read(ctx, c, &msg); err != nil {
+			t.Fatal(err)
+		}
+		if len(msg.Data) != 1 || len(msg.Data[0].InputKeys) != want || len(msg.Data[0].ActiveFlags) != want {
+			t.Fatalf("got %+v", msg)
+		}
+	}
+	for range 3 {
+		read(0)
+	}
+	feed := &liveFeed{state: make(chan struct{}, 1)}
+	f.b.feeds.Store(feed, true)
+	defer f.b.feeds.Delete(feed)
+	event := func(method string, params object, want int) {
+		t.Helper()
+		params["threadId"] = fixtureThread
+		params["turnId"] = "turn"
+		raw, _ := json.Marshal(object{"method": method, "params": params, "id": 73})
+		f.b.observe(raw)
+		select {
+		case <-feed.state:
+		default:
+			t.Fatal("list not woken", method)
+		}
+		page, err := a.list(ctx, request{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		row := page["data"].([]object)[0]
+		keys, _ := row["inputKeys"].([]string)
+		if len(keys) != want || strings.Contains(fmt.Sprint(row), "sensitive") {
+			t.Fatal(row)
+		}
+		read(want)
+	}
+	event("item/completed", object{"item": object{"id": "call_1", "type": "agentMessage", "delivery": "async", "questions": []object{{"title": "sensitive"}}}}, 1)
+	event(commandApproval, object{"itemId": "cmd", "command": "sensitive"}, 2)
+	event("serverRequest/resolved", object{"requestId": 73}, 1)
+	event("turn/completed", object{"turn": object{"id": "turn"}}, 0)
 }
 
 func TestNotificationDirectQueue(t *testing.T) {
