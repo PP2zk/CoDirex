@@ -24,6 +24,10 @@ One UAC approval covers driver installation, profile recovery, helper setup and 
 
 Setup checks for the Windows private-only prompt's matching public inbound TCP block on this user's exact relay executable. It permanently excludes only TCP 34010 from that all-port block. UDP, other applications, custom port lists and other profiles stay unchanged. If the same conflict appears later, the next eligible launch can request repair without reinstalling the driver. A matching rule already repaired needs no approval. Only the running relay adds an allow rule, limited to its application and adapter.
 
+The relay verifies the actual Skydive parent against the desktop launched by CoDirex. Temporary desktop processes opened by conversation links do not select the route. With a valid route, the monitor checks the installed helper's TCP 34010 listener every two seconds. If the listener disappears, recovery uses the existing task without elevation and backs off to one minute on repeated failures. A forced exit can leave a temporary rule behind. The replacement relay only reclaims its marked inbound allow rule for the same executable and port.
+
+Check %LOCALAPPDATA%\CoDirex\enhancements.log for relay exits, launcher results and listener PIDs. Recovery supports new connections. It cannot migrate established TCP streams or resubmit interrupted tasks.
+
 While active, the SDK filter processes traffic on the default IPv4 adapter. Only new TCP 443 connections owned by the verified Skydive child are redirected. The temporary application firewall rule covers TCP 34010 on this interface and active profiles. Only mapped peers are accepted. Visible TLS SNI goes to Clash over SOCKS5. Without a usable name the relay uses the original IP. It does not decrypt TLS. IPv6 and UDP are outside scope. Limits are 64 concurrent streams and 256 tracked connections. Toggle System Proxy after changing adapters.
 
 Exit ChatGPT with CoDirex and run `./CoDirexLauncher.exe -RemoveSkydive` to remove both helpers and their tasks. Remove the driver separately in Windows Apps only if no other software needs it.

@@ -114,6 +114,10 @@ func (h *rendererHealth) observe(feature, build, status string) {
 	if !changed && !warn {
 		return
 	}
+	logEnhancement(now, feature, build, status, "alert", warn)
+}
+
+func logEnhancement(now time.Time, fields ...any) {
 	if home, err := os.UserCacheDir(); err == nil {
 		path := filepath.Join(home, "CoDirex", "enhancements.log")
 		flag := os.O_APPEND
@@ -126,7 +130,7 @@ func (h *rendererHealth) observe(feature, build, status string) {
 			}
 		}
 		if f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|flag, 0600); err == nil {
-			fmt.Fprintln(f, now.Format(time.RFC3339), feature, build, status, "alert", warn)
+			fmt.Fprintln(f, append([]any{now.Format(time.RFC3339Nano)}, fields...)...)
 			f.Close()
 		}
 	}

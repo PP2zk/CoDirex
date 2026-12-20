@@ -25,7 +25,25 @@ struct Firewall {
         CComPtr<INetFwPolicy2> policy;
         CComPtr<INetFwRule> rule,existing;
         if(FAILED(policy.CoCreateInstance(__uuidof(NetFwPolicy2))) ||
-           FAILED(policy->get_Rules(&rules)) || SUCCEEDED(rules->Item(name,&existing))) return false;
+           FAILED(policy->get_Rules(&rules))) return false;
+        CComBSTR marker(L"CoDirex temporary Skydive listener v1");
+        // The global singleton is held. A forced exit skips the destructor.
+        // Only replace a marked rule for this exact executable and port.
+        if(SUCCEEDED(rules->Item(name,&existing))) {
+            CComBSTR path,ports,description;
+            long protocol=0;
+            NET_FW_RULE_DIRECTION direction{};
+            NET_FW_ACTION action{};
+            VARIANT_BOOL enabled=VARIANT_FALSE;
+            if(!existing || FAILED(existing->get_Description(&description)) || !description || description!=marker ||
+               FAILED(existing->get_ApplicationName(&path)) || !path || _wcsicmp(path,self.c_str()) ||
+               FAILED(existing->get_Protocol(&protocol)) || protocol!=NET_FW_IP_PROTOCOL_TCP ||
+               FAILED(existing->get_LocalPorts(&ports)) || !ports || wcscmp(ports,L"34010") ||
+               FAILED(existing->get_Direction(&direction)) || direction!=NET_FW_RULE_DIR_IN ||
+               FAILED(existing->get_Action(&action)) || action!=NET_FW_ACTION_ALLOW ||
+               FAILED(existing->get_Enabled(&enabled)) || enabled!=VARIANT_TRUE ||
+               FAILED(rules->Remove(name))) return false;
+        }
         wchar_t alias[IF_MAX_STRING_SIZE+1];
         if(ConvertInterfaceLuidToAlias(&luid,alias,_countof(alias))) return false;
         CComVariant interfaces;
@@ -38,7 +56,7 @@ struct Firewall {
         long profiles=0;
         installed=SUCCEEDED(policy->get_CurrentProfileTypes(&profiles)) && profiles &&
             SUCCEEDED(rule.CoCreateInstance(__uuidof(NetFwRule))) &&
-            SUCCEEDED(rule->put_Name(name)) && SUCCEEDED(rule->put_ApplicationName(CComBSTR(self.c_str()))) &&
+            SUCCEEDED(rule->put_Name(name)) && SUCCEEDED(rule->put_Description(marker)) && SUCCEEDED(rule->put_ApplicationName(CComBSTR(self.c_str()))) &&
             SUCCEEDED(rule->put_Protocol(NET_FW_IP_PROTOCOL_TCP)) &&
             SUCCEEDED(rule->put_LocalPorts(CComBSTR(L"34010"))) &&
             SUCCEEDED(rule->put_Direction(NET_FW_RULE_DIR_IN)) &&
@@ -225,12 +243,15 @@ static int serve(DWORD parent,HANDLE lifetime,HANDLE life,Route target) {
     if(!(detect(parent)==target) || !filter.start_filter(i)) return 15;
     // The SDK cannot stop the worker until its thread leaves the starting state.
     while(filter.get_filter_state()==Filter::filter_state::starting) Sleep(1);
+    int result=0;
     while(WaitForSingleObject(lifetime,0)==WAIT_TIMEOUT &&
-          WaitForSingleObject(life,0)==WAIT_TIMEOUT && detect(parent)==target){
+          WaitForSingleObject(life,0)==WAIT_TIMEOUT) {
+        auto current=detect(parent);
+        if(!(current==target)) { result=current.sky ? 17 : 16; break; }
         fd_set set;FD_ZERO(&set);FD_SET(srv,&set);
         timeval timeout{0,250000};
         int ready=select(0,&set,nullptr,nullptr,&timeout);
-        if(ready==SOCKET_ERROR) break;
+        if(ready==SOCKET_ERROR) { result=18; break; }
         if(!ready) continue;
         sockaddr_in peer{};
         int len=sizeof peer;
@@ -255,7 +276,7 @@ static int serve(DWORD parent,HANDLE lifetime,HANDLE life,Route target) {
     }
     filter.stop_filter();
     closesocket(srv);
-    return 0;
+    return result;
 }
 
 static int relay(DWORD parent,HANDLE lifetime,Route target) {

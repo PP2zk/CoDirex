@@ -1,41 +1,37 @@
 package main
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
 
 func TestSkydiveRouteLifecycle(t *testing.T) {
-	var watcher skyWatch
-	active := skyRoute{27264, 16288, 7897}
-	for i, tc := range []struct {
-		enabled bool
-		route   skyRoute
-		want    bool
-	}{
-		{false, active, false},
-		{true, skyRoute{}, false},
-		{true, active, true},
-		{true, active, false},
-		{false, active, false},
-		{true, active, true},
-		{true, skyRoute{27264, 16288, 7898}, true},
-		{true, skyRoute{27265, 16288, 7898}, true},
-	} {
-		if watcher.start(tc.route, tc.enabled) != tc.want {
-			t.Fatal(i)
+	var watch skyWatch
+	route := skyRoute{27264, 16288, 7897}
+	now := time.Now()
+	check := func(sec int, r skyRoute, enabled, live bool, want string) {
+		t.Helper()
+		if got := watch.action(r, enabled, live, now.Add(time.Duration(sec)*time.Second)); got != want {
+			t.Fatalf("at %ds: %q want %q", sec, got, want)
 		}
 	}
-	if !watcher.start(active, true) {
-		t.Fatal("expected a new attempt for the original Skydive process")
-	}
-	watcher.failed(5)
-	if watcher.start(active, true) || watcher.start(skyRoute{}, true) || !watcher.start(active, true) {
-		t.Fatal("route failure should retry only after a route change")
-	}
-	watcher.failed(1223)
-	if watcher.start(skyRoute{}, true) || watcher.start(active, true) {
-		t.Fatal("repeated elevation")
-	}
-	watcher.start(active, false)
-	if !watcher.start(active, true) {
-		t.Fatal("could not retry after toggling proxy")
-	}
+	check(0, route, false, false, "")
+	check(1, skyRoute{}, true, false, "")
+	check(2, route, true, false, "-StartSkydive")
+	check(4, route, true, true, "")
+	check(6, route, true, false, "-RecoverSkydive")
+	watch.failed(5)
+	check(8, route, true, false, "")
+	check(10, route, true, false, "-RecoverSkydive")
+	check(12, route, true, true, "")
+	check(42, route, true, true, "")
+	check(44, route, true, false, "-RecoverSkydive")
+	route.Port++
+	check(45, route, true, false, "-StartSkydive")
+	watch.failed(1223)
+	check(46, skyRoute{}, true, false, "")
+	route.Sky++
+	check(100, route, true, false, "")
+	check(101, route, false, false, "")
+	check(102, route, true, false, "-StartSkydive")
 }

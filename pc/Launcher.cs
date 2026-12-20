@@ -127,7 +127,7 @@ internal static class Launcher {
     static int Main(string[] args) {
         int parent;
         if (args.Length == 1 && args[0] == "-SetupPhoneFirewall") return SkydiveRoute.SetupPhoneFirewall(true);
-        if (args.Length == 2 && args[0] == "-StartSkydive" && Int32.TryParse(args[1], out parent)) return SkydiveRoute.Start(parent);
+        if (args.Length == 2 && (args[0] == "-StartSkydive" || args[0] == "-RecoverSkydive") && Int32.TryParse(args[1], out parent)) return SkydiveRoute.Start(parent, args[0] == "-StartSkydive");
         if (args.Length == 1 && args[0] == "-InstallSkydive") return SkydiveRoute.Install(false);
         if (args.Length == 1 && args[0] == "-RemoveSkydive") return SkydiveRoute.Install(true);
         if (args.Length == 1 && args[0] == "-EnhancementTray") return EnhancementTray.Run(false);

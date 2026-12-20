@@ -295,17 +295,18 @@ internal static class SkydiveRoute {
         });
     }
 
-    public static int Start(int pid) {
-        return Serialized(() => StartAfterSetup(pid));
+    public static int Start(int pid, bool setup) {
+        return Serialized(() => StartAfterSetup(pid,setup));
     }
 
-    static int StartAfterSetup(int pid) {
+    static int StartAfterSetup(int pid, bool setup) {
         try {
             if (!Eligible(pid)) return 0;
             dynamic root=Root().GetFolder("\\");
             dynamic task=Task(root);
             bool needsDriver=!DriverPresent();
             if (NeedsSetup(task,needsDriver)) {
+                if (!setup) return 740; // Automatic recovery never prompts for elevation.
                 if (needsDriver) PrepareDriver();
                 if (!Eligible(pid)) return 0;
                 int code=Elevate("-InstallSkydive");

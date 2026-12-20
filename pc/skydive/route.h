@@ -110,6 +110,36 @@ struct Route {
     bool operator==(const Route &r) const { return r.sky==sky && r.core==core && r.port==port; }
 };
 
+// A deep link briefly creates another desktop child. Only an actual
+// Skydive parent can select the desktop, regardless of snapshot order.
+template<class Verify>
+static DWORD selectSky(const std::vector<DWORD>& desktops,
+                       const std::vector<PROCESSENTRY32W>& children, Verify verify) {
+    DWORD match=0;
+    for(const auto& child : children) {
+        auto pid=child.th32ParentProcessID;
+        if(std::find(desktops.begin(),desktops.end(),pid)==desktops.end() ||
+           !verify(pid,child.th32ProcessID)) continue;
+        if(match) return 0; // ambiguous
+        match=child.th32ProcessID;
+    }
+    return match;
+}
+
+static bool verifiedChild(DWORD desktop,DWORD sky) {
+    auto path=image(desktop);
+    if(path.empty()) return false;
+    HANDLE app=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,desktop);
+    wchar_t family[256];
+    UINT32 length=_countof(family);
+    bool official=app && GetPackageFamilyName(app,&length,family)==ERROR_SUCCESS &&
+                  !_wcsicmp(family,L"OpenAI.Codex_2p2nqsd0c76g0");
+    if(app) CloseHandle(app);
+    if(!official) return false;
+    auto expected=path.substr(0,path.rfind(L'\\'))+L"\\resources\\skydive\\Skydive.exe";
+    return !_wcsicmp(expected.c_str(),image(sky).c_str());
+}
+
 static Route detect(DWORD companion, bool proxyOnly=false) {
     unsigned port=systemPort();
     if(!port) return {};
@@ -119,30 +149,18 @@ static Route detect(DWORD companion, bool proxyOnly=false) {
     if(snap==INVALID_HANDLE_VALUE) return {};
     PROCESSENTRY32W p{sizeof p};
     bool valid=false;
-    DWORD desktop=0, sky=0;
+    std::vector<DWORD> desktops;
     std::vector<PROCESSENTRY32W> children;
     if(Process32FirstW(snap,&p)) do {
         if(p.th32ProcessID==owner) valid=clash(p.szExeFile);
         if(p.th32ParentProcessID==companion && (!_wcsicmp(p.szExeFile,L"ChatGPT.exe") || !_wcsicmp(p.szExeFile,L"Codex.exe")))
-            desktop=p.th32ProcessID;
+            desktops.push_back(p.th32ProcessID);
         if(!_wcsicmp(p.szExeFile,L"Skydive.exe")) children.push_back(p);
     } while(Process32NextW(snap,&p));
     CloseHandle(snap);
     if(!valid) return {};
     if(proxyOnly) return Route{0,owner,port};
-    if(!desktop) return {};
-    auto path=image(desktop);
-    if(path.empty()) return {};
-    HANDLE app=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,desktop);
-    wchar_t family[256];
-    UINT32 length=_countof(family);
-    bool official=app && GetPackageFamilyName(app,&length,family)==ERROR_SUCCESS &&
-                  !_wcsicmp(family,L"OpenAI.Codex_2p2nqsd0c76g0");
-    if(app) CloseHandle(app);
-    if(!official) return {};
-    auto expected=path.substr(0,path.rfind(L'\\'))+L"\\resources\\skydive\\Skydive.exe";
-    for(auto &c : children)
-        if(c.th32ParentProcessID==desktop && !_wcsicmp(expected.c_str(),image(c.th32ProcessID).c_str())) sky=c.th32ProcessID;
+    DWORD sky=selectSky(desktops,children,verifiedChild);
     return sky ? Route{sky,owner,port} : Route{};
 }
 
