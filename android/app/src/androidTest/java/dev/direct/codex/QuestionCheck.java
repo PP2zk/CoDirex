@@ -62,10 +62,14 @@ final class QuestionCheck {
             check(!submit.isEnabled() && sent.size()==1);
             JSONObject values=sent.get(0).getJSONObject("answers");
             check("All tests".equals(values.getString("a")) && "reports".equals(values.getString("b")));
+            JSONArray projected=q.pendingReplies(sent.get(0));
+            check(projected.length()==2 && "All tests".equals(projected.getJSONObject(0).getString("answer"))
+                    && "reports".equals(projected.getJSONObject(1).getString("answer")));
             q.result("t/async:call",null);
             check(!q.update(forms,"t") && !dialog.isShowing());
             forms.getJSONObject(0).put("id","rpc:1").getJSONArray("questions").remove(1);
             check(q.update(forms,"t"));
+            check(q.pendingReplies(new JSONObject().put("itemId","rpc:1").put("turnId","t").put("answers",values))==null);
             q.card.performClick();
             check(dialog(q).isShowing());
             check(!q.update(null,"t") && dialog(q)==null && sent.size()==1);

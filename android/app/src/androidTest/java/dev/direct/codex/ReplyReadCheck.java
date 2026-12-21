@@ -870,6 +870,24 @@ final class ReplyReadCheck {
                 check(timeline.getCount()==beforeSteer+2 && ((Map<?,?>)field(chat,"pendingMessages").get(chat)).isEmpty(),"send echo duplicated");
                 history.subList(original,history.size()).clear();
                 render.invoke(chat);
+                Method answered=chat.getClass().getDeclaredMethod("answerResult",JSONObject.class,org.json.JSONArray.class,String.class);
+                answered.setAccessible(true);
+                JSONObject req=new JSONObject().put("turnId",turn).put("itemId","async:q").put("requestId","reply-id");
+                var pairs=new org.json.JSONArray().put(new JSONObject().put("question","When?").put("answer","Tonight"));
+                answered.invoke(chat,req,pairs,"failed");
+                check(timeline.getCount()==beforeSteer,"failed answer shown");
+                answered.invoke(chat,req,pairs,null);
+                render.invoke(chat);
+                JSONObject projected=(JSONObject)timeline.getItem(beforeSteer);
+                check("When?\nTonight".equals(projected.optString("text")) && projected.has("questionReplies")
+                        && history.size()==original,"missing question bubble during compaction");
+                timeline.getView(beforeSteer,null,new ListView(ui));
+                history.add(new JSONObject().put("role","user").put("sourceTurn",turn).put("clientId","reply-id")
+                        .put("questionReplies",pairs).put("text","When?\nTonight"));
+                render.invoke(chat);
+                check(timeline.getCount()==beforeSteer+1 && ((Map<?,?>)field(chat,"pendingMessages").get(chat)).isEmpty(),"answer echo duplicated");
+                history.subList(original,history.size()).clear();
+                render.invoke(chat);
                 for (String id:List.of("one","two")) {
                     field(chat,"sending").setBoolean(chat,true);
                     accepted.invoke(chat,id,turn,"same",List.of());

@@ -100,6 +100,28 @@ final class Questions {
         connected(true);
         return form!=null;
     }
+    // Snapshot the submitted form before a server refresh can replace it.
+    // Desktop RPC answers do not produce user messages.
+    JSONArray pendingReplies(JSONObject request) {
+        if (form==null || !request.optString("itemId").startsWith("async:") ||
+                !key.equals(request.optString("turnId")+"/"+request.optString("itemId"))) return null;
+        JSONArray items=form.optJSONArray("questions"), replies=new JSONArray();
+        JSONObject values=request.optJSONObject("answers");
+        if (values==null) return null;
+        for (int i=0;i<items.length();i++) {
+            JSONObject item=items.optJSONObject(i);
+            if (item==null || item.optBoolean("isSecret")) return null;
+            String id=item.optString("id"), value=values.optString(id);
+            if (value.isEmpty()) return null;
+            Map<String,String> pair=new HashMap<>();
+            pair.put("questionItemId",id);
+            pair.put("question",item.optString("question"));
+            pair.put("answer",value);
+            replies.put(new JSONObject(pair));
+        }
+        return replies;
+    }
+
     void result(String submitted,String failure) {
         if (failure==null) sent.add(submitted);
         if (!key.equals(submitted)) return;

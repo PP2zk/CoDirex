@@ -1757,9 +1757,14 @@ public final class MainActivity extends Ui {
         }
 
         void showPendingMessage(String client,String expected,String text,List<Attachment> attached) {
+            showPendingMessage(client,expected,text,attached,null);
+        }
+
+        void showPendingMessage(String client,String expected,String text,List<Attachment> attached,JSONArray replies) {
             if (client.isEmpty()) return;
             // Project an ordinary user bubble without changing the server history or its cursor.
-            Map<String,String> fields=new HashMap<>();
+            Map<String,Object> fields=new HashMap<>();
+            if (replies!=null) fields.put("questionReplies",replies);
             fields.put("role","user");
             fields.put("sourceTurn",expected);
             fields.put("text",text);
@@ -1822,18 +1827,30 @@ public final class MainActivity extends Ui {
 
         void answer(JSONObject request) {
             Pc host=pc;
-            String key=request.optString("turnId")+"/"+request.optString("itemId");
+            JSONArray replies=questions.pendingReplies(request);
             network.execute(()->{
                 String failure=null;
                 try { host.post("/answer",request.put("id",id)); }
                 catch(Exception e) {failure=error(e);}
                 String result=failure;
                 main.post(()->{
-                    if (current!=this || host!=pc) return;
-                    questions.result(key,result);
-                    if (foreground) later(0);
+                    answerResult(request,replies,result);
                 });
             });
+        }
+
+        void answerResult(JSONObject request,JSONArray replies,String failure) {
+            String source=request.optString("turnId");
+            if (failure==null && replies!=null) {
+                StringJoiner text=new StringJoiner("\n\n");
+                for (int i=0;i<replies.length();i++) {
+                    JSONObject pair=replies.optJSONObject(i);
+                    text.add(pair.optString("question")+"\n"+pair.optString("answer"));
+                }
+                showPendingMessage(request.optString("requestId"),source,text.toString(),Collections.emptyList(),replies);
+            }
+            questions.result(source+"/"+request.optString("itemId"),failure);
+            if (current==this && foreground) later(0);
         }
         final ArrayList<Attachment> files;
         final LinearLayout fileBar=box(true);
