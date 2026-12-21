@@ -1,6 +1,10 @@
 package main
 
-import "testing"
+import (
+	"encoding/json"
+	"testing"
+	"time"
+)
 
 func TestPredictionMatching(t *testing.T) {
 	var cache predictionCache
@@ -55,6 +59,49 @@ func TestInterruptedComposerSuggestion(t *testing.T) {
 		b.attachSuggestion("", view, th, turn{ID: tc.id, Status: tc.status})
 		if (view["suggestion"] == "Check timing") != tc.want {
 			t.Errorf("%+v: %v", tc, view)
+		}
+	}
+}
+
+func TestPredictionRefreshDuringRemount(t *testing.T) {
+	ln := newQuestionPipe(t)
+	b := new(broker)
+	cache := &b.predictions
+	p := &prediction{id: "chat", turn: "turn", pipe: ln.Addr().String(), checked: time.Now()}
+	cache.put("chat:turn", p)
+	for _, tc := range []struct {
+		response any
+		want     string
+	}{
+		{nil, ""}, {"Next", "Next"}, {nil, "Next"}, {nil, "Next"},
+		{"Updated", "Updated"}, {"", ""}, {nil, ""},
+	} {
+		done := make(chan bool, 1)
+		go func() {
+			conn, err := ln.Accept()
+			if err != nil {
+				done <- false
+				return
+			}
+			defer conn.Close()
+			var q editInput
+			done <- json.NewDecoder(conn).Decode(&q) == nil && q.Prediction && q.ID == "chat" && q.TurnID == "turn" && json.NewEncoder(conn).Encode(tc.response) == nil
+		}()
+		cache.refresh(b, p, 0, 0)
+		if !<-done {
+			t.Fatal("unexpected desktop request")
+		}
+		for _, turn := range []string{"turn", "other"} {
+			view := object{}
+			cache.attach(b, "", view, "chat", turn)
+			got, _ := view["suggestion"].(string)
+			want := tc.want
+			if turn != "turn" {
+				want = ""
+			}
+			if got != want {
+				t.Fatalf("%v %s: got %q want %q", tc.response, turn, got, want)
+			}
 		}
 	}
 }

@@ -156,11 +156,19 @@ func (c *predictionCache) refresh(b *broker, p *prediction, generation uint64, d
 	if json.NewEncoder(conn).Encode(editInput{Prediction: true, ID: id, TurnID: p.turn}) != nil {
 		return
 	}
-	var text string
-	if json.NewDecoder(conn).Decode(&text) != nil {
+	// null means the renderer could not confirm a value. Only an explicit
+	// empty string withdraws the last confirmed suggestion for this turn.
+	var result *string
+	if json.NewDecoder(conn).Decode(&result) != nil {
 		return
 	}
-	text = predictionText(text)
+	if delay == 450*time.Millisecond && (result == nil || *result == "") {
+		go c.refresh(b, p, generation, time.Second)
+	}
+	if result == nil {
+		return
+	}
+	text := predictionText(*result)
 	c.Lock()
 	changed := c.entries[key] == p && p.generation == generation && p.text != text
 	if changed {
@@ -169,9 +177,6 @@ func (c *predictionCache) refresh(b *broker, p *prediction, generation uint64, d
 	c.Unlock()
 	if changed {
 		b.broadcast(id, "thread/prediction/updated")
-	}
-	if text == "" && delay == 450*time.Millisecond {
-		go c.refresh(b, p, generation, time.Second)
 	}
 }
 
@@ -227,6 +232,7 @@ func (d *desktopPipe) readDesktopState(ctx context.Context, q editInput, enc *js
 	}
 	data, _ := json.Marshal(args)
 	var cached string
+	var clearSuggestion bool
 	var scope suggestionScope
 	for _, target := range targets {
 		if value := d.windowValue(ctx, target, script, data, feature); value != "" {
@@ -236,7 +242,7 @@ func (d *desktopPipe) readDesktopState(ctx context.Context, q editInput, enc *js
 			}
 			// A foreground composer can explicitly suppress a retained suggestion.
 			var result struct {
-				Foreground bool
+				Foreground, Clear bool
 				suggestionScope
 			}
 			if json.Unmarshal([]byte(value), &result) != nil {
@@ -252,6 +258,7 @@ func (d *desktopPipe) readDesktopState(ctx context.Context, q editInput, enc *js
 				enc.Encode(predictionText(result.Text))
 				return
 			}
+			clearSuggestion = clearSuggestion || result.Clear
 			if result.Text == "" && result.Owner != "" && cached == "" {
 				cached = readSavedSuggestion(suggestionDir(), q.ID, q.TurnID).Text
 			}
@@ -262,6 +269,10 @@ func (d *desktopPipe) readDesktopState(ctx context.Context, q editInput, enc *js
 	}
 	if q.PredictionScope {
 		enc.Encode(scope)
+		return
+	}
+	if !q.Activity && cached == "" && !clearSuggestion {
+		enc.Encode(nil)
 		return
 	}
 	enc.Encode(cached)

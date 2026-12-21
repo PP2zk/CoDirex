@@ -40,11 +40,19 @@ test("background predictions only read the exact authenticated Desktop cache ent
     data.sourceTurnId="old";assert.equal(await read(),"");data.sourceTurnId="turn";
     data.sourceThreadId="other";assert.equal(await read(),"");delete data.sourceThreadId;
     const count=reads;
+    state.navigation={location:{pathname:"/local/chat"}};
+    assert.equal(await run(["chat","turn"]),"");
+    delete state.navigation;
     state.location.pathname="/local/chat";
-    assert.equal(await read(),"");
+    assert.equal(await run(["chat","turn"]),"");
     const view={dom:{querySelector:()=>true},state:{plugins:[{key:"cumberbatch$",getState:()=>({prediction:data})}]}};
     current.child.child={memoizedProps:{editor:{view}}};
     assert.equal(await read(),"Next step");
+    view.dom.querySelector=()=>false;
+    assert.equal(await run(["chat","turn"]),"");
+    view.state.doc={textContent:"draft"};
+    assert.equal(JSON.parse(await run(["chat","turn"])).text,"");
+    delete view.state.doc;
     view.composing=true;assert.equal(await read(),"");
     assert.equal(reads,count);
     // A completed query is still cacheable when the active editor is composing.
@@ -57,8 +65,12 @@ test("background predictions only read the exact authenticated Desktop cache ent
     assert.equal(await run(["chat","turn"]),'{"foreground":true,"text":""}');
     state.location.pathname="/local/other";
     assert.equal(JSON.parse(await run(["chat","turn"])).owner,JSON.stringify(["a","u"]));
-    auth.enabled=false;assert.equal(await run(["chat","turn"]),"");
-    auth.enabled=true;data=null;assert.equal(await run(["chat","turn"]),"");
+    auth.enabled=false;assert.equal(JSON.parse(await run(["chat","turn"])).clear,true);
+    auth.enabled=true;data=null;assert.equal(JSON.parse(await run(["chat","turn"])).clear,true);
+    const originalState=app.queryClient.getQueryState;
+    app.queryClient.getQueryState=()=>({status:"pending",fetchStatus:"fetching"});
+    assert.equal(await run(["chat","turn"]),"");
+    app.queryClient.getQueryState=originalState;
     auth.user=null;assert.equal((await probe()).owner,undefined);
     auth.user="u";
     state.location.pathname="/local/chat";

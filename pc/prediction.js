@@ -9,7 +9,7 @@ async function desktopSuggestion([id, turn, probe, payload], runtime, report) {
     const current = root[key]?.stateNode?.current;
     if (!current) return "";
     const pending = [current], expected = "/local/" + id;
-    let router, routed = false;
+    let router, routed = false, suppressed = false;
     const scopes = new Set();
     function text(item) {
         if (!item || typeof item !== "object" || "kind" in item || item.sourceTurnId !== turn ||
@@ -28,7 +28,7 @@ async function desktopSuggestion([id, turn, probe, payload], runtime, report) {
             for (const scope of p.value.values()) if (scope?.token) scopes.add(scope);
         }
         if (!router && typeof route?.location?.pathname === "string") {
-            if (!probe && route.navigation?.location) return visible("");
+            if (!probe && route.navigation?.location) return "";
             router = p.router;
             routed = route.location.pathname === expected;
         }
@@ -36,13 +36,16 @@ async function desktopSuggestion([id, turn, probe, payload], runtime, report) {
         // Read only the active composer's own plugin state. A stored prediction
         // can still exist when the plugin hides its decoration during typing.
         const view = p?.composerController?.view ?? p?.editor?.view;
-        if (!view?.state || view.isDestroyed || view.composing ||
-            !view.dom?.querySelector?.("[data-cumberbatch]")) continue;
+        if (!view?.state || view.isDestroyed) continue;
         const plugin = view.state.plugins?.find?.(v => v.key?.startsWith("cumberbatch$"));
-        const state = plugin?.getState(view.state), item = state?.prediction;
-        if (!state?.hiddenForComposition && text(item)) return visible(item.text);
+        if (!plugin) continue;
+        if (view.composing) { suppressed = true; continue; }
+        const state = plugin.getState(view.state), item = state?.prediction;
+        if (state?.hiddenForComposition || view.state.doc?.textContent) suppressed = true;
+        else if (text(item) && view.dom?.querySelector?.("[data-cumberbatch]")) return visible(item.text);
     }
-    if (routed && !probe) return visible("");
+    // During remount the editor and decoration may be absent for one snapshot.
+    if (routed && !probe) return suppressed ? visible("") : "";
     if (!probe && !router) return "";
 
     // Desktop 26.1212.2500 also writes completed background predictions to
@@ -148,8 +151,11 @@ async function desktopSuggestion([id, turn, probe, payload], runtime, report) {
         if (!probe && suggestion) return JSON.stringify({text:suggestion});
         // Only the authenticated query can confirm that Desktop accepted a sample.
         // The phone may consult disk for an absent background query, never a veto.
-        if (!probe && (state || value !== undefined ||
-            !reader.get(load("RxZZ").y,load("B4HU").W().enabled))) return "";
+        if (!probe) {
+            if (!reader.get(load("RxZZ").y,load("B4HU").W().enabled)) return '{"clear":true}';
+            if (state?.fetchStatus === "fetching" || state?.status === "pending" || state?.status === "error") return "";
+            if (state || value !== undefined) return '{"clear":true}';
+        }
         return JSON.stringify({owner:JSON.stringify([account,user]),text:suggestion,
             responseId:suggestion ? value.responseId : undefined});
     } catch { report("prediction-api"); return ""; }
