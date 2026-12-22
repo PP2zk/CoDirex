@@ -2194,7 +2194,7 @@ public final class MainActivity extends Ui {
             });
         }
         final LinearLayout actions=box(true), workingActions=box(true);
-        final LinearLayout composer=box(false), input=box(true);
+        final LinearLayout composer=box(false), input=box(true), settingsRow=box(true);
         final TextView modelButton=single("",13,GREEN,true);
         ModelPicker.Choice desktopChoice;
         String provider="";
@@ -2309,8 +2309,21 @@ public final class MainActivity extends Ui {
             });
         }
 
+        void placeModelButton(LinearLayout row) {
+            if (modelButton.getParent() instanceof ViewGroup parent) parent.removeView(modelButton);
+            boolean editing=row!=settingsRow;
+            flex(row,modelButton);
+            modelButton.setSingleLine(!editing);
+            if (editing) modelButton.setMaxLines(2);
+            padding(modelButton,editing?6:12,6);
+            modelButton.setGravity((editing?Gravity.START:Gravity.END)|Gravity.CENTER_VERTICAL);
+            modelButton.setMinHeight(dp(40));
+            clickable(modelButton,editing?PALE:WHITE,20,this::chooseSettings);
+        }
+
         void chooseSettings() {
             if(applyingModel) return;
+            LinearLayout openedFrom=editor;
             Pc host=pc;
             String project=drafts.getOrDefault("newProject","");
             int version=++catalogVersion;
@@ -2327,7 +2340,7 @@ public final class MainActivity extends Ui {
                     if(current!=this || host!=pc) return;
                     modelButton.setEnabled(true);
                     modelButton.setAlpha(1f);
-                    if(version!=catalogVersion) { updateModelButton();return; }
+                    if(version!=catalogVersion || openedFrom!=editor) { updateModelButton();return; }
                     if(catalog!=null) {
                         if(this instanceof NewChat) {supportsFiles=true; documentPreviews=catalog.optBoolean("documentPreviews"); photoPreviews=catalog.optBoolean("photoPreviews");}
                         setProvider(catalog.optString("modelProvider"));
@@ -2344,7 +2357,7 @@ public final class MainActivity extends Ui {
                         try {
                             String selectedProvider=provider;
                             new ModelPicker(MainActivity.this,catalog,turnSettings.getOrDefault(id,desktopChoice),choice->{
-                                if(current!=this || host!=pc) return;
+                                if(current!=this || host!=pc || openedFrom!=editor) return;
                                 if(!provider.equals(selectedProvider)) {toast("The provider changed. Choose the model again.");return;}
                                 applyChoice(host,project,catalog,choice);
                             });
@@ -2354,7 +2367,7 @@ public final class MainActivity extends Ui {
                     if(turnSettings.containsKey(id)) new AlertDialog.Builder(MainActivity.this)
                         .setMessage("Models unavailable. Return to desktop settings for this chat?")
                         .setNegativeButton("Cancel",null).setPositiveButton("Use desktop",(d,w)->{
-                            if(current==this && host==pc) { turnSettings.remove(id); overrideProviders.remove(id); updateModelButton(); }
+                            if(current==this && host==pc && openedFrom==editor) { turnSettings.remove(id); overrideProviders.remove(id); updateModelButton(); }
                         }).show();
                 });
             });
@@ -2701,14 +2714,10 @@ public final class MainActivity extends Ui {
             add(input,attach,dp(42),dp(46),0);
             flex(input,draft);
             add(input,mic,dp(40),dp(46),0);
-            LinearLayout settingsRow=fill(composer,box(true));
+            fill(composer,settingsRow);
             settingsRow.setGravity(Gravity.CENTER_VERTICAL);
             add(settingsRow,access.shield,dp(42),dp(46),0);
-            flex(settingsRow,modelButton);
-            padding(modelButton,12,6);
-            modelButton.setGravity(Gravity.END|Gravity.CENTER_VERTICAL);
-            modelButton.setMinHeight(dp(40));
-            clickable(modelButton,WHITE,20,this::chooseSettings);
+            placeModelButton(settingsRow);
             updateModelButton();
             actions.setGravity(Gravity.CENTER_VERTICAL|Gravity.END);
             actions.addView(workingActions,WRAP,WRAP);
@@ -2921,6 +2930,7 @@ public final class MainActivity extends Ui {
             editField=null;
             editFiles=null;
             editor=null;
+            placeModelButton(settingsRow);
             editId=null;
             updateComposerVisibility();
             list.setItemsCanFocus(false);
@@ -2989,8 +2999,9 @@ public final class MainActivity extends Ui {
                 TextView warning=fill(card,label("Sending replaces this turn and removes later messages. File changes remain.",12,MUTED,false));
                 padding(warning,6,6);
             }
-            LinearLayout controls=fill(card,box(true));
-            controls.setGravity(Gravity.END|Gravity.CENTER_VERTICAL);
+            LinearLayout footer=fill(card,box(true));
+            placeModelButton(footer);
+            LinearLayout controls=add(footer,box(true),WRAP,WRAP,0);
             compactButton(controls,"Cancel",WHITE,TEXT,this::closeEditor);
             TextView confirm=compactButton(controls,"Send",TEXT,WHITE,()->{
                 String revised=value.getText().toString();
@@ -3005,6 +3016,7 @@ public final class MainActivity extends Ui {
                 EditFiles changes=editFiles;
                 confirmUpload(changes==null?Collections.emptyList():changes.added,()->{
                     if(editField!=value || !canEdit() || !head.equals(atOpen)) return;
+                    if(applyingModel) {toast("Saving model settings…");return;}
                     closeEditor();
                     postAction("edit",msg.optString("sourceTurn"),revised,key,source,atOpen,changes);
                 });

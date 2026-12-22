@@ -614,6 +614,8 @@ final class ReplyReadCheck {
             });
             settle(test);
             check(!tray.isShown() && composer.getHeight()==emptyHeight,"empty composer height after attachment removal");
+            TextView selector=(TextView)field(chat,"modelButton").get(chat);
+            var originalRow=selector.getParent();
             for (int i=0;i<3;i++) {
                 boolean attached=i==2;
                 FutureTask<EditText> start=new FutureTask<>(()->{
@@ -635,6 +637,10 @@ final class ReplyReadCheck {
                     history.clear();
                     history.add(prompt);
                     rebuild.invoke(chat);
+                    field(chat,"desktopChoice").set(chat,new ModelPicker.Choice("gpt-6.3-astra","GPT-6.3-Astra","medium","default","Standard"));
+                    Method updateLabel=chat.getClass().getDeclaredMethod("updateModelButton");
+                    updateLabel.setAccessible(true);
+                    updateLabel.invoke(chat);
                     open.invoke(chat,prompt,"test","two");
                     return (EditText)field(chat,"editField").get(chat);
                 });
@@ -653,7 +659,31 @@ final class ReplyReadCheck {
                     test.runOnMainSync(()->row.getChildAt(row.getChildCount()-1).performClick());
                     check(rows.getChildCount()==2 && "test".contentEquals(input.getText()),"detach sent file");
                 }
-                LinearLayout controls=(LinearLayout)card.getChildAt(card.getChildCount()-1);
+                LinearLayout footer=(LinearLayout)card.getChildAt(card.getChildCount()-1);
+                LinearLayout controls=(LinearLayout)footer.getChildAt(1);
+                check(selector.getParent()==footer && selector.isShown() && selector.hasOnClickListeners()
+                    && selector.getText().toString().contains("Medium") && selector.getWidth()>0
+                    && selector.getRight()<=controls.getLeft() && controls.getRight()<=footer.getWidth(),"edit model picker layout");
+                if (i==0) {
+                    FutureTask<Void> saving=new FutureTask<>(()->{
+                        Field mode=field(chat,"mode"),turn=field(chat,"turn"),head=field(chat,"head");
+                        Object oldMode=mode.get(chat),oldTurn=turn.get(chat),oldHead=head.get(chat);
+                        mode.set(chat,"idle"); turn.set(chat,""); head.set(chat,"two");
+                        Method canEdit=chat.getClass().getDeclaredMethod("canEdit");
+                        canEdit.setAccessible(true);
+                        check((boolean)canEdit.invoke(chat),"edit should be available before model save");
+                        field(chat,"applyingModel").setBoolean(chat,true);
+                        input.setText("Unsaved revision");
+                        controls.getChildAt(2).performClick();
+                        check(field(chat,"editField").get(chat)==input && "Unsaved revision".contentEquals(input.getText()),
+                            "saving model must preserve revision");
+                        field(chat,"applyingModel").setBoolean(chat,false);
+                        mode.set(chat,oldMode); turn.set(chat,oldTurn); head.set(chat,oldHead);
+                        return null;
+                    });
+                    test.runOnMainSync(saving);
+                    saving.get();
+                }
                 for(int index:new int[]{0,2}) {
                     TextView button=(TextView)controls.getChildAt(index);
                     TextView reference=(TextView)field(chat,index==0?"queue":"steer").get(chat);
@@ -690,6 +720,7 @@ final class ReplyReadCheck {
                 test.runOnMainSync(end);
                 end.get();
                 settle(test);
+                check(selector.getParent()==originalRow && selector.isShown() && selector.getMaxLines()==1,"model selector not restored");
                 if(attached) {
                     check(composer.isShown() && "Unsent draft".contentEquals(regular.getText()),"draft not restored");
                     test.runOnMainSync(()->regular.setText(""));

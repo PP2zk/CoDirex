@@ -2,8 +2,8 @@ using System.IO;
 using System.Reflection;
 
 [assembly: AssemblyProduct("CoDirex")]
-[assembly: AssemblyFileVersion("0.3.13.0")]
-[assembly: AssemblyInformationalVersion("0.3.13")]
+[assembly: AssemblyFileVersion("0.3.14.0")]
+[assembly: AssemblyInformationalVersion("0.3.14")]
 
 internal static class Desktop {
     internal static string Resource(string name) {
