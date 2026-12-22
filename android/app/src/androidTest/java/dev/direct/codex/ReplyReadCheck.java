@@ -21,6 +21,16 @@ final class ReplyReadCheck {
         }
         throw new NoSuchFieldException(name);
     }
+    private static int footerBaseline(View row,int width,String prefix) {
+        row.measure(View.MeasureSpec.makeMeasureSpec(width,View.MeasureSpec.EXACTLY),View.MeasureSpec.UNSPECIFIED);
+        row.layout(0,0,width,row.getMeasuredHeight());
+        LinearLayout wrap=(LinearLayout)row;
+        LinearLayout bar=(LinearLayout)wrap.getChildAt(wrap.getChildCount()-1);
+        TextView status=(TextView)bar.getChildAt(0);
+        check(status.getText().toString().startsWith(prefix),"unexpected status");
+        return bar.getTop()+status.getTop()+status.getBaseline()-wrap.getChildAt(wrap.getChildCount()-2).getBottom();
+    }
+
     private static void check(boolean ok,String msg) {
         if (!ok) throw new AssertionError(msg);
     }
@@ -881,11 +891,15 @@ final class ReplyReadCheck {
                 JSONObject projected=(JSONObject)timeline.getItem(beforeSteer);
                 check("When?\nTonight".equals(projected.optString("text")) && projected.has("questionReplies")
                         && history.size()==original,"missing question bubble during compaction");
-                timeline.getView(beforeSteer,null,new ListView(ui));
+                View pendingRow=timeline.getView(beforeSteer,null,new ListView(ui));
                 history.add(new JSONObject().put("role","user").put("sourceTurn",turn).put("clientId","reply-id")
+                        .put("timeMs",System.currentTimeMillis())
                         .put("questionReplies",pairs).put("text","When?\nTonight"));
                 render.invoke(chat);
                 check(timeline.getCount()==beforeSteer+1 && ((Map<?,?>)field(chat,"pendingMessages").get(chat)).isEmpty(),"answer echo duplicated");
+                View sentRow=timeline.getView(beforeSteer,null,new ListView(ui));
+                check(footerBaseline(pendingRow,ui.dp(360),"Pending")==footerBaseline(sentRow,ui.dp(360),"Sent "),
+                        "status shifted below bubble on confirmation");
                 history.subList(original,history.size()).clear();
                 render.invoke(chat);
                 for (String id:List.of("one","two")) {

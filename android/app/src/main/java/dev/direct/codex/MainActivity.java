@@ -2819,7 +2819,8 @@ public final class MainActivity extends Ui {
             bar.setGravity(Gravity.CENTER_VERTICAL | (user?Gravity.END:Gravity.START));
             if (msg.has("pendingMessage")) {
                 boolean active=msg.optString("sourceTurn").isEmpty() || turn.equals(msg.optString("sourceTurn"));
-                add(bar,single(active?"Pending":"Unconfirmed",12,MUTED,false),WRAP,dp(42),0);
+                bar.setMinimumHeight(dp(42));
+                add(bar,single(active?"Pending":"Unconfirmed",12,MUTED,false),WRAP,WRAP,0);
                 if (!active) add(bar,icon("clear","Dismiss unconfirmed message",MUTED,()->{
                     pendingMessages.remove(msg.optString("pendingMessage"));
                     refreshPendingMessages();
