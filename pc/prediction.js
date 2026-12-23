@@ -9,7 +9,7 @@ async function desktopSuggestion([id, turn, probe, payload], runtime, report) {
     const current = root[key]?.stateNode?.current;
     if (!current) return "";
     const pending = [current], expected = "/local/" + id;
-    let router, routed = false, suppressed = false;
+    let router, routed = false;
     const scopes = new Set();
     function text(item) {
         if (!item || typeof item !== "object" || "kind" in item || item.sourceTurnId !== turn ||
@@ -33,26 +33,21 @@ async function desktopSuggestion([id, turn, probe, payload], runtime, report) {
             routed = route.location.pathname === expected;
         }
         if (!routed || probe) continue;
-        // Read only the active composer's own plugin state. A stored prediction
-        // can still exist when the plugin hides its decoration during typing.
+        // The editor can hide its decoration during input. The accepted
+        // prediction still belongs to the turn and is usable on the phone.
         const view = p?.composerController?.view ?? p?.editor?.view;
         if (!view?.state || view.isDestroyed) continue;
         const plugin = view.state.plugins?.find?.(v => v.key?.startsWith("cumberbatch$"));
-        if (!plugin) continue;
-        if (view.composing) { suppressed = true; continue; }
-        const state = plugin.getState(view.state), item = state?.prediction;
-        if (state?.hiddenForComposition || view.state.doc?.textContent) suppressed = true;
-        else if (text(item) && view.dom?.querySelector?.("[data-cumberbatch]")) return visible(item.text);
+        const item = plugin?.getState(view.state)?.prediction;
+        if (text(item)) return visible(item.text);
     }
-    // During remount the editor and decoration may be absent for one snapshot.
-    if (routed && !probe) return suppressed ? visible("") : "";
     if (!probe && !router) return "";
 
     // Desktop 26.1212.2500 also writes completed background predictions to
     // AppScope. Only inspect existing query data. Never start a catch-up request.
     try {
         if (!load) return "";
-        if ((!probe && (router.state.navigation?.location || router.state.location?.pathname === expected)) ||
+        if ((!probe && router.state.navigation?.location) ||
             root[key]?.stateNode?.current !== current) return "";
         const token = load("OWtl").u;
         const apps = [...scopes].filter(s => s.token === token);
@@ -149,13 +144,9 @@ async function desktopSuggestion([id, turn, probe, payload], runtime, report) {
         report("ready");
         const suggestion = state?.isInvalidated ? "" : text(value);
         if (!probe && suggestion) return JSON.stringify({text:suggestion});
-        // Only the authenticated query can confirm that Desktop accepted a sample.
-        // The phone may consult disk for an absent background query, never a veto.
-        if (!probe) {
-            if (!reader.get(load("RxZZ").y,load("B4HU").W().enabled)) return '{"clear":true}';
-            if (state?.fetchStatus === "fetching" || state?.status === "pending" || state?.status === "error") return "";
-            if (state || value !== undefined) return '{"clear":true}';
-        }
+        // An empty query cannot invalidate an accepted reply on disk.
+        // Require authentication and the feature setting before a phone lookup.
+        if (!probe && !reader.get(load("RxZZ").y,load("B4HU").W().enabled)) return "";
         return JSON.stringify({owner:JSON.stringify([account,user]),text:suggestion,
             responseId:suggestion ? value.responseId : undefined});
     } catch { report("prediction-api"); return ""; }

@@ -5,14 +5,13 @@ const source = require("./renderer-fixture.cjs")("prediction");
 
 test("background predictions only read the exact authenticated Desktop cache entry", async () => {
     const token={id:1}, route={}, composer={}, dismissed={};
-    let data={text:"Next step",sourceTurnId:"turn"}, invalid=false, hidden=false, reads=0;
+    let data={text:"Next step",sourceTurnId:"turn"}, invalid=false, hidden=false;
     const auth={account:"a",user:"u",enabled:true};
     const stored={value:{kind:"local",conversationId:"chat"},
         signalBindings:new Map([[dismissed,{get:()=>hidden?"turn":null}]])};
     const parent={retainedScopeEntries:new Map([[composer,new Map([[1,{node:stored}]])]])};
     const app={token,retainedScopeEntries:new Map([[route,new Map([[1,{node:parent}]])]]),
         queryClient:{getQueryState:()=>data===undefined?undefined:{isInvalidated:invalid},getQueryData:key=>{
-            reads++;
             return JSON.stringify(key)===JSON.stringify(["cumberbatch","a","u",
                 {hostId:"local",threadId:"chat",latestTurnId:"turn"}])?data:undefined;
         }}};
@@ -39,22 +38,20 @@ test("background predictions only read the exact authenticated Desktop cache ent
     hidden=true;assert.equal(await read(),"Next step");hidden=false;
     data.sourceTurnId="old";assert.equal(await read(),"");data.sourceTurnId="turn";
     data.sourceThreadId="other";assert.equal(await read(),"");delete data.sourceThreadId;
-    const count=reads;
     state.navigation={location:{pathname:"/local/chat"}};
     assert.equal(await run(["chat","turn"]),"");
     delete state.navigation;
     state.location.pathname="/local/chat";
-    assert.equal(await run(["chat","turn"]),"");
-    const view={dom:{querySelector:()=>true},state:{plugins:[{key:"cumberbatch$",getState:()=>({prediction:data})}]}};
-    current.child.child={memoizedProps:{editor:{view}}};
     assert.equal(await read(),"Next step");
-    view.dom.querySelector=()=>false;
-    assert.equal(await run(["chat","turn"]),"");
+    let pluginItem=data;
+    const view={state:{plugins:[{key:"cumberbatch$",getState:()=>({prediction:pluginItem})}]}};
+    current.child.child={memoizedProps:{editor:{view}}};
     view.state.doc={textContent:"draft"};
-    assert.equal(JSON.parse(await run(["chat","turn"])).text,"");
-    delete view.state.doc;
-    view.composing=true;assert.equal(await read(),"");
-    assert.equal(reads,count);
+    assert.equal(await read(),"Next step");
+    pluginItem=null;
+    view.composing=true;
+    assert.equal(await read(),"Next step");
+    assert.equal(await read("chat","new"),"");
     // A completed query is still cacheable when the active editor is composing.
     const probe=async()=>JSON.parse(await run(["chat","turn",true])||"{}");
     data.responseId="r";
@@ -62,14 +59,17 @@ test("background predictions only read the exact authenticated Desktop cache ent
     assert.equal((await probe()).owner,JSON.stringify(["a","u"]));
     invalid=true;assert.equal((await probe()).text,"");invalid=false;
     data=undefined;
-    assert.equal(await run(["chat","turn"]),'{"foreground":true,"text":""}');
+    const owner=async()=>JSON.parse(await run(["chat","turn"])||"{}").owner;
+    assert.equal(await owner(),JSON.stringify(["a","u"]));
     state.location.pathname="/local/other";
-    assert.equal(JSON.parse(await run(["chat","turn"])).owner,JSON.stringify(["a","u"]));
-    auth.enabled=false;assert.equal(JSON.parse(await run(["chat","turn"])).clear,true);
-    auth.enabled=true;data=null;assert.equal(JSON.parse(await run(["chat","turn"])).clear,true);
+    auth.enabled=false;assert.equal(await owner(),undefined);
+    auth.enabled=true;data=null;
+    assert.equal(await owner(),JSON.stringify(["a","u"]));
     const originalState=app.queryClient.getQueryState;
-    app.queryClient.getQueryState=()=>({status:"pending",fetchStatus:"fetching"});
-    assert.equal(await run(["chat","turn"]),"");
+    for (const status of ["pending","error","success"]) {
+        app.queryClient.getQueryState=()=>({status,fetchStatus:"fetching"});
+        assert.equal(await owner(),JSON.stringify(["a","u"]));
+    }
     app.queryClient.getQueryState=originalState;
     auth.user=null;assert.equal((await probe()).owner,undefined);
     auth.user="u";

@@ -46,7 +46,7 @@ func (c *predictionCache) observe(method, id string, line []byte) {
 		c.Lock()
 		clear(c.entries)
 		c.Unlock()
-	case "thread/closed", "turn/started", "thread/reverted", "thread/archived", "thread/rollback", "thread/rolledBack":
+	case "turn/started", "thread/reverted", "thread/archived", "thread/rollback", "thread/rolledBack":
 		c.Lock()
 		for key, p := range c.entries {
 			if p.id == id {
@@ -65,9 +65,10 @@ func (c *predictionCache) observe(method, id string, line []byte) {
 			return
 		}
 		p := &prediction{id: id, turn: n.Params.SourceTurnID, checked: time.Now(), native: true}
-		if n.Params.Result.Type == "completed" {
-			p.text = predictionText(n.Params.Result.Text)
+		if n.Params.Result.Type != "completed" || predictionText(n.Params.Result.Text) == "" {
+			return
 		}
+		p.text = n.Params.Result.Text
 		c.Lock()
 		c.put(id+":"+p.turn, p)
 		c.Unlock()
@@ -137,47 +138,80 @@ func (c *predictionCache) sampleReply(b *broker, line []byte) {
 }
 func (c *predictionCache) refresh(b *broker, p *prediction, generation uint64, delay time.Duration) {
 	id, key := p.id, p.id+":"+p.turn
-	time.Sleep(delay)
-	c.Lock()
-	valid := c.entries[key] == p && p.generation == generation
-	c.Unlock()
-	if !valid {
+	// A warmup or renderer remount can finish without another chat event.
+	// Poll only the existing prediction, never start a model request.
+	waits := [...]time.Duration{delay, 500 * time.Millisecond, time.Second,
+		2 * time.Second, 4 * time.Second, 8 * time.Second, 15 * time.Second, 30 * time.Second}
+	if delay > 0 {
+		waits[1] = time.Second
+	}
+	for attempt, wait := range waits {
+		time.Sleep(wait)
+		if attempt > 0 && !b.hasChatFeed(id) {
+			return
+		}
+		c.Lock()
+		valid := c.entries[key] == p && p.generation == generation
+		c.Unlock()
+		if !valid {
+			return
+		}
+		result := readPhonePrediction(p)
+		c.Lock()
+		if c.entries[key] != p || p.generation != generation {
+			c.Unlock()
+			return
+		}
+		if result == nil || predictionText(*result) == "" {
+			// Preserve a confirmed value across an inconclusive read.
+			empty := p.text == ""
+			c.Unlock()
+			if !empty && (attempt > 0 || delay == 0) {
+				return
+			}
+			continue
+		}
+		text := *result
+		changed := p.text != text
+		p.text = text
+		p.checked = time.Now()
+		c.Unlock()
+		if changed {
+			b.broadcast(id, "thread/prediction/updated")
+		}
 		return
 	}
+}
+
+func (b *broker) hasChatFeed(id string) bool {
+	found := false
+	b.feeds.Range(func(key, _ any) bool {
+		found = key.(*liveFeed).id == id
+		return !found
+	})
+	return found
+}
+
+func readPhonePrediction(p *prediction) *string {
 	ctx, cancel := context.WithTimeout(context.Background(), 1200*time.Millisecond)
 	defer cancel()
 	conn, err := winio.DialPipeContext(ctx, p.pipe)
 	if err != nil {
-		return
+		return nil
 	}
 	defer conn.Close()
 	deadline, _ := ctx.Deadline()
 	conn.SetDeadline(deadline)
-	if json.NewEncoder(conn).Encode(editInput{Prediction: true, ID: id, TurnID: p.turn}) != nil {
-		return
+	if json.NewEncoder(conn).Encode(editInput{Prediction: true, ID: p.id, TurnID: p.turn}) != nil {
+		return nil
 	}
-	// null means the renderer could not confirm a value. Only an explicit
-	// empty string withdraws the last confirmed suggestion for this turn.
+	// null means the renderer could not confirm a value. Older
+	// renderers can also return an empty string while the desktop is typing.
 	var result *string
 	if json.NewDecoder(conn).Decode(&result) != nil {
-		return
+		return nil
 	}
-	if delay == 450*time.Millisecond && (result == nil || *result == "") {
-		go c.refresh(b, p, generation, time.Second)
-	}
-	if result == nil {
-		return
-	}
-	text := predictionText(*result)
-	c.Lock()
-	changed := c.entries[key] == p && p.generation == generation && p.text != text
-	if changed {
-		p.text = text
-	}
-	c.Unlock()
-	if changed {
-		b.broadcast(id, "thread/prediction/updated")
-	}
+	return result
 }
 
 //go:embed prediction.js
@@ -232,7 +266,6 @@ func (d *desktopPipe) readDesktopState(ctx context.Context, q editInput, enc *js
 	}
 	data, _ := json.Marshal(args)
 	var cached string
-	var clearSuggestion bool
 	var scope suggestionScope
 	for _, target := range targets {
 		if value := d.windowValue(ctx, target, script, data, feature); value != "" {
@@ -240,9 +273,9 @@ func (d *desktopPipe) readDesktopState(ctx context.Context, q editInput, enc *js
 				enc.Encode(value)
 				return
 			}
-			// A foreground composer can explicitly suppress a retained suggestion.
+			// Prefer an exact foreground match when multiple windows are open.
 			var result struct {
-				Foreground, Clear bool
+				Foreground bool
 				suggestionScope
 			}
 			if json.Unmarshal([]byte(value), &result) != nil {
@@ -254,11 +287,10 @@ func (d *desktopPipe) readDesktopState(ctx context.Context, q editInput, enc *js
 				}
 				continue
 			}
-			if result.Foreground {
+			if result.Foreground && predictionText(result.Text) != "" {
 				enc.Encode(predictionText(result.Text))
 				return
 			}
-			clearSuggestion = clearSuggestion || result.Clear
 			if result.Text == "" && result.Owner != "" && cached == "" {
 				cached = readSavedSuggestion(suggestionDir(), q.ID, q.TurnID).Text
 			}
@@ -271,7 +303,7 @@ func (d *desktopPipe) readDesktopState(ctx context.Context, q editInput, enc *js
 		enc.Encode(scope)
 		return
 	}
-	if !q.Activity && cached == "" && !clearSuggestion {
+	if !q.Activity && cached == "" {
 		enc.Encode(nil)
 		return
 	}

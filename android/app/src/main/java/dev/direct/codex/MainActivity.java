@@ -3291,6 +3291,7 @@ public final class MainActivity extends Ui {
                             .setNeutralButton("Copy edit",(d,w)->copyMessage(unsent))
                             .setPositiveButton("Dismiss",null).show();
                     }
+                    suggestion=ChatState.suggestion(head,suggestion,reply);
                     head=reply.optString("headId");
                     if (reply.has("desktopSettings")) {
                         ModelPicker.Choice nextChoice=ModelPicker.desktop(reply.optJSONObject("desktopSettings"));
@@ -3303,7 +3304,6 @@ public final class MainActivity extends Ui {
                             updateModelButton();
                         }
                     }
-                    suggestion=reply.optString("suggestion","");
                     receipt=reply.optString("revision");
                     supportsFiles=reply.optBoolean("uploads");
                     videoFrames=reply.optBoolean("videoFrames");

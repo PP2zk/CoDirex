@@ -5,6 +5,15 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 final class ChatState {
+    // A refresh may omit the prediction while the renderer is mounting.
+    static String suggestion(String previousHead,String previous,JSONObject page) {
+        String head=page.optString("headId");
+        if (head.isEmpty()) return "";
+        String next=page.optString("suggestion","");
+        if (!next.trim().isEmpty()) return next;
+        return head.equals(previousHead)?previous:"";
+    }
+
     static String attachmentNotice(boolean supportsFiles,boolean online,boolean loading) {
         if (supportsFiles) return null;
         if (online) return "File attachments are unavailable for this chat.";

@@ -732,6 +732,11 @@ final class ReplyReadCheck {
                 check(actions.isEmpty(),"no edit during active turn");
             });
             FutureTask<EditText> compose=new FutureTask<>(()->{
+                JSONObject refresh=new JSONObject().put("headId","one");
+                check("Keep".equals(ChatState.suggestion("one","Keep",refresh)),"missing prediction field");
+                check("Keep".equals(ChatState.suggestion("one","Keep",refresh.put("suggestion",""))),"empty prediction");
+                check(ChatState.suggestion("one","Keep",refresh.put("headId","two")).isEmpty(),"stale prediction");
+                check("Next".equals(ChatState.suggestion("one","Keep",refresh.put("suggestion","Next"))),"new prediction");
                 String idle=ChatState.status("notLoaded");
                 check("Idle".equals(idle),"saved chat status");
                 ((TextView)field(chat,"subtitle").get(chat)).setText(idle);

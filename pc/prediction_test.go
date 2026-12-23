@@ -27,9 +27,12 @@ func TestPredictionMatching(t *testing.T) {
 	check("chat", "new", "")
 	for _, result := range []string{`{"type":"failed","text":"Wrong"}`, `{"type":"completed","text":"  "}`, `{"type":"completed","text":null}`} {
 		put("head", result)
-		check("chat", "head", "")
+		check("chat", "head", "Continue")
 	}
+	cache.observe("thread/closed", "chat", nil)
+	check("chat", "head", "Continue")
 	cache.observe("turn/started", "chat", nil)
+	check("chat", "head", "")
 	check("chat", "old", "")
 	put("head", `{"type":"completed","text":"Private"}`)
 	cache.observe("account/updated", "", nil)
@@ -74,7 +77,7 @@ func TestPredictionRefreshDuringRemount(t *testing.T) {
 		want     string
 	}{
 		{nil, ""}, {"Next", "Next"}, {nil, "Next"}, {nil, "Next"},
-		{"Updated", "Updated"}, {"", ""}, {nil, ""},
+		{"Updated", "Updated"}, {"", "Updated"}, {nil, "Updated"},
 	} {
 		done := make(chan bool, 1)
 		go func() {
