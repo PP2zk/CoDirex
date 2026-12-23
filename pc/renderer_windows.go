@@ -94,7 +94,7 @@ func (h *rendererHealth) observe(feature, build, status string) {
 	switch status {
 	case "ready", "picker-pending", "evaluation", "service", "entry", "import", "runtime", "exception",
 		"picker-cache", "picker-missing", "picker-api", "picker-labels", "audio-module", "audio-export", "permission-api",
-		"relay-unavailable", "activity-service", "activity-api", "prediction-api", "composer-api", "title-api":
+		"relay-unavailable", "activity-service", "activity-cache", "activity-api", "prediction-api", "composer-api", "title-api":
 	default:
 		status = "exception"
 	}
@@ -142,6 +142,9 @@ func (h *rendererHealth) syncTray() {
 	var active []string
 	for name, state := range h.states {
 		if state.warned {
+			if state.status == "activity-cache" {
+				name = "Desktop activity title sync"
+			}
 			active = append(active, name)
 		}
 	}

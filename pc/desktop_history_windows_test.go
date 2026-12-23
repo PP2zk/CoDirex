@@ -74,6 +74,20 @@ func checkDesktopPages(t *testing.T, home string, th thread, tr turn) {
 	for _, params := range []object{{"cursor": last["backwardsCursor"]}, {"cursor": object{"type": "item"}}, {"sortDirection": "bad"}, {"deferImages": true}, {"other": true}} {
 		items(params, false)
 	}
+	// Desktop scans older turn pages while still hydrating the newest five.
+	send("thread/turns/list", 6, object{"cursor": "older"}, false)
+	items(object{}, true)
+	receive(6, object{"data": []turn{}})
+	items(object{}, true)
+	send("thread/turns/list", 7, object{"cursor": "next"}, false)
+	receive(7, nil)
+	items(object{}, true)
+	send("thread/turns/list", 8, object{"cursor": "older"}, false)
+	send("thread/turns/list", 9, object{"cursor": nil}, false)
+	items(object{}, false)
+	receive(9, object{"data": []turn{tr}})
+	receive(8, object{"data": []turn{}})
+	items(object{}, true)
 	send("thread/read", 3, object{}, false)
 	send("thread/read", 4, object{}, false)
 	receive(4, nil)

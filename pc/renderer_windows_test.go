@@ -16,6 +16,9 @@ func TestEnhancementAlerts(t *testing.T) {
 			t.Fatalf("%s alert = %t", code, got)
 		}
 	}
+	check("activity-cache", true)
+	check("activity-cache", false)
+	check("ready", false)
 	check("entry", false)
 	now = now.Add(time.Minute)
 	check("entry", true)
@@ -54,14 +57,14 @@ func (b *trayBuffer) Close() error { b.closed = true; return nil }
 func TestTrayGroupsAndRemovesRecoveredFeatures(t *testing.T) {
 	b := new(trayBuffer)
 	h := rendererHealth{tray: b, states: map[string]rendererState{
-		"Effort picker": {warned: true}, "Activity titles": {warned: true}, "Dictation": {},
+		"Effort picker": {warned: true}, "Activity titles": {warned: true, status: "activity-cache"}, "Dictation": {},
 	}}
 	h.syncTray()
 	h.states["Activity titles"] = rendererState{}
 	h.syncTray()
 	h.states["Effort picker"] = rendererState{}
 	h.syncTray()
-	if h.tray != nil || !b.closed || b.String() != "Activity titles\tEffort picker\nEffort picker\n" {
+	if h.tray != nil || !b.closed || b.String() != "Desktop activity title sync\tEffort picker\nEffort picker\n" {
 		t.Fatal(b.String())
 	}
 }

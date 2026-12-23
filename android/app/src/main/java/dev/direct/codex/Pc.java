@@ -141,6 +141,7 @@ final class Pc {
     }
     private String replacementProof;
 
+    long pairedAt;
     boolean pair() throws Exception { return pair(null); }
 
     boolean pair(PreviousPairing previous) throws Exception {
@@ -254,7 +255,12 @@ final class Pc {
             }
             JSONObject result = new JSONObject(buffer.toString("UTF-8"));
             if (pairing && status == 202 && result.optBoolean("pending")) return result;
-            return checked(status,result,pairing || path.equals("/action") || path.equals("/answer"));
+            checked(status,result,pairing || path.equals("/action") || path.equals("/answer"));
+            if (pairing && request.has("token") && !cancelled) {
+                long date=conn.getDate();
+                pairedAt=(date>0 ? date : System.currentTimeMillis())/1000L;
+            }
+            return result;
         } finally { conn.disconnect(); }
     }
 

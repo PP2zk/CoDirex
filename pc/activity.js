@@ -3,9 +3,52 @@ function desktopActivities([id, turn, previous, mode, hint], runtime, report) {
     const root = document.getElementById("root");
     if (!root) return "";
     const key = Object.keys(root).find(k => k.startsWith("__reactContainer$"));
-    // Desktop 26.1212 stores local activity families under this exact key.
-    // Look up existing entries only. Resolving a missing family would create it.
     const cacheKey = ["local", id, turn].join("\0");
+    const baseKey = name => name.replace(/^(mixed|refined):/, "");
+    function schema(name, value) {
+        if (typeof name !== "string") return "unknown";
+        if (value === "pending" || value === null) return "";
+        const valid = h => h?.id === "local:" + baseKey(name) &&
+            typeof h.summary === "string" && typeof h.past === "string";
+        if (!name.startsWith("mixed:") && typeof value?.context === "string" &&
+            Array.isArray(value.tools) && value.tools.every(t => typeof t === "string") &&
+            (value.heading === null || valid(value.heading))) return "structured";
+        if (!name.startsWith("refined:") && valid(value) && !("heading" in value)) return "flat";
+        return "unknown";
+    }
+    function compatible(map, format) {
+        if (!(map instanceof Map)) return false;
+        for (const [name, v] of map) {
+            const shape = schema(name,v);
+            if (shape && shape !== format) return false;
+        }
+        return true;
+    }
+    // Require a positive native example in one unambiguous signal family.
+    // Empty maps and reservations carry no information about the writer.
+    function identify(scope) {
+        let family, format;
+        for (const [kind, bindings] of scope.familyBindings) {
+            if (kind.kind !== "signal-family") continue;
+            let found, invalid = false;
+            for (const [k, binding] of bindings) {
+                if (typeof k !== "string" || !/^local\0[0-9a-f-]{36}\0[0-9a-f-]{36}$/i.test(k)) continue;
+                const map = binding.value.get();
+                if (!(map instanceof Map)) { invalid = true; continue; }
+                for (const [name, v] of map) {
+                    const shape = schema(name,v);
+                    if (!shape) continue;
+                    if (shape === "unknown" || (found && found !== shape)) invalid = true;
+                    else found = shape;
+                }
+            }
+            if (!found) continue;
+            if (invalid || family) return {};
+            family = kind;
+            format = found;
+        }
+        return {family, format};
+    }
     function readFamily(scope, cached) {
         if (!(scope?.familyBindings instanceof Map)) return;
         for (const bindings of scope.familyBindings.values()) {
@@ -14,10 +57,12 @@ function desktopActivities([id, turn, previous, mode, hint], runtime, report) {
             let phases;
             try { phases = entry.value.get(); } catch { continue; }
             if (!(phases instanceof Map)) continue;
-            for (const [key, phase] of phases) {
-                if (typeof key !== "string" || !phase?.id || phase.id !== "local:" + key.replace(/^mixed:/, "")) continue;
-                const call = phase.id.slice(6);
-                if (key.startsWith("mixed:") || !cached.has(call)) cached.set(call, phase);
+            for (const [name, value] of phases) {
+                const shape = schema(name,value);
+                const phase = shape === "structured" ? value.heading : shape === "flat" ? value : null;
+                if (!phase) continue;
+                const call = baseKey(name);
+                if (name !== call || !cached.has(call)) cached.set(call, phase);
             }
         }
     }
@@ -103,8 +148,6 @@ function desktopActivities([id, turn, previous, mode, hint], runtime, report) {
             if (!scope) return snapshot();
             const client = scope.signalBindings.get(load("OMIV").M)?.get();
             if (!client?.getFeatureGate("1841011073", {disableExposureLog:true})?.value) return snapshot();
-            report("ready");
-            let family;
             for (const [kind, bindings] of scope.familyBindings) {
                 if (kind.kind !== "signal-family") continue;
                 const local = bindings.get("local")?.value?.get();
@@ -118,16 +161,21 @@ function desktopActivities([id, turn, previous, mode, hint], runtime, report) {
                          current.safetyBuffering?.showBufferingUi || current.isSafetyBlocked ||
                          current.isReadOnly || load("Biv6").Z(current)))) return snapshot();
                 }
-                for (const [k, binding] of bindings) {
-                    if (typeof k !== "string" || !/^local\0[0-9a-f-]{36}\0[0-9a-f-]{36}$/i.test(k)) continue;
-                    const map = binding.value.get();
-                    if (!(map instanceof Map) || ![...map].every(([name,v]) => v == null || v === "pending" ||
-                        v.id === "local:" + name.replace(/^mixed:/,""))) continue;
-                    if (family && family !== kind) return snapshot();
-                    family = kind;
-                    break;
-                }
             }
+            let signal, format, saved = new Map();
+            try {
+                const match = identify(scope);
+                if (match.family) {
+                    const target = match.family.resolve(scope,new Map([[scope.token.id,scope]]),cacheKey);
+                    const map = target.get();
+                    if (compatible(map,match.format)) {
+                        signal = target;
+                        format = match.format;
+                        saved = map;
+                    }
+                }
+            } catch { /* Keep the phone path available when the desktop cache changes. */ }
+            report(signal ? "ready" : "activity-cache");
             // Keep reservations across native cache eviction, scoped to this
             // renderer and account. Only share a signal when Desktop owns it.
             const slot = Symbol.for("codirex.activity.requests");
@@ -139,28 +187,47 @@ function desktopActivities([id, turn, previous, mode, hint], runtime, report) {
                 turns.set(cacheKey,new Map());
             }
             const requests = turns.get(cacheKey);
-            const signal = family?.resolve(scope,new Map([[scope.token.id,scope]]),cacheKey);
-            const saved = signal?.get() ?? new Map();
             const key = hint.Key;
-            if (requests.get(key) && !saved.has(key)) {
+            if (!signal) {
+                const existing = snapshot();
+                const rows = JSON.parse(existing || "{}");
+                if (Object.hasOwn(rows,key) || Object.hasOwn(rows,key+":0")) return existing;
+            }
+            if (requests.get(key) && requests.get(key) !== "pending" && !saved.has(key)) {
                 const rows = JSON.parse(snapshot() || "{}"), old = requests.get(key);
                 rows[key] ??= {group:old.id,summary:old.summary,past:old.past,cached:true};
                 return JSON.stringify(rows);
             }
             if (saved.size >= 16 || requests.size >= 16 || [...saved.values(),...requests.values()].includes("pending")) return snapshot();
-            if (saved.has(key) || saved.has("mixed:"+key) || saved.has(key+":0") || saved.has("mixed:"+key+":0") || requests.has(key)) return snapshot();
+            if ([...saved.keys()].some(k => baseKey(k) === key || baseKey(k) === key+":0") || requests.has(key)) return snapshot();
             requests.set(key,"pending");
-            if (signal) signal.set(new Map(saved).set(key,"pending"));
+            const context = hint.Context.trim().slice(-320), tools = [hint.Tool];
+            if (signal) {
+                try { signal.set(new Map(saved).set(key,"pending")); }
+                catch { signal = null; report("activity-cache"); }
+            }
             let caption = null;
             try {
-                const result = await service.generateActivityLabel({hostId:"local",context:hint.Context.slice(-320),
-                    tools:[hint.Tool],locale:document.documentElement.lang || navigator.language,cwd:hint.Cwd,
+                const result = await service.generateActivityLabel({hostId:"local",context,tools,locale:document.documentElement.lang || navigator.language,cwd:hint.Cwd,
                     measurement:{threadId:id,turnId:turn,isRefinement:false}});
                 if (result?.summary && result?.past) caption={id:"local:"+key,summary:result.summary,past:result.past};
-            } catch { report("service"); } finally {
+            } catch { if (signal) report("service"); } finally {
                 requests.set(key,caption);
-                const latest = signal?.get();
-                if (latest?.get(key) === "pending") signal.set(new Map(latest).set(key,caption));
+                if (signal) {
+                    try {
+                        const latest = signal.get();
+                        if (latest.get(key) === "pending") {
+                            const next = new Map(latest);
+                            if (!compatible(latest,format)) {
+                                next.delete(key);
+                                report("activity-cache");
+                            } else {
+                                next.set(key,format === "structured" ? {context,tools,heading:caption} : caption);
+                            }
+                            signal.set(next);
+                        }
+                    } catch { report("activity-cache"); }
+                }
             }
             if (!caption) return snapshot();
             const rows = JSON.parse(snapshot() || "{}");

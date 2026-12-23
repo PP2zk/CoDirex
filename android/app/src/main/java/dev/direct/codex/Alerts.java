@@ -91,15 +91,26 @@ public final class Alerts extends Service {
         return c.getSharedPreferences("latestCompletion.v1",MODE_PRIVATE);
     }
 
+    // Use the PC clock even for old chats first encountered on a later page.
+    static void recordPairing(Context c,Pc pc) {
+        SharedPreferences store=latest(c);
+        String key="paired/"+key(pc);
+        if (!store.contains(key)) store.edit().putLong(key,pc.pairedAt).apply();
+    }
+
     // All observations and visibility callbacks run on the main thread. A missing
     // completion (e.g. the next turn is active) never clears an observed reply.
     static void observe(Context c,String host,JSONObject row) {
         String id=row.optString("id"), turn=row.optString("completion");
         long at=row.optLong("completedAt");
-        if (id.isEmpty() || turn.isEmpty() || at<=0) return;
+        if (id.isEmpty()) return;
         String k=host+"/"+id;
         SharedPreferences store=latest(c);
         String prior=store.getString(k,"");
+        // Forks retain original turn IDs. Repair cached dots even during an active turn.
+        if (!prior.isEmpty() && !store.getBoolean("read/"+k,false) && startedLater(id,prior))
+            store.edit().putBoolean("read/"+k,true).apply();
+        if (turn.isEmpty() || at<=0) return;
         long previous=store.getLong("at/"+k,0);
         // Completion times are in seconds. Only use an ordered timestamp for ties.
         boolean newer=at>previous || (at==previous && startedLater(turn,prior));
@@ -116,7 +127,8 @@ public final class Alerts extends Service {
         if (!newer && !seen && !migrate) return;
         SharedPreferences.Editor edit=store.edit();
         if (newer && !turn.equals(prior)) {
-            edit.putString(k,turn).putLong("at/"+k,at).putBoolean("read/"+k,seen);
+            boolean history=at<=store.getLong("paired/"+host,0) || startedLater(id,turn);
+            edit.putString(k,turn).putLong("at/"+k,at).putBoolean("read/"+k,seen || history);
         } else if ((turn.equals(prior) && seen) || ids.remove(prior)) {
             edit.putBoolean("read/"+k,true);
         }

@@ -80,7 +80,8 @@ test("watched background turn shares Desktop pending, completion and failure sta
     const chat={modelProvider:"openai",requests:[],threadRuntimeStatus:{type:"active"},
         turnHistory:{islands:[{entries:[{value:"k"}]}],entitiesByKey:{k:row}}};
     const manager={getConversation:k=>k===id?chat:null,getCachedConversationMetadata:()=>({latestTurnId:turn})};
-    let data=new Map(), enabled=true, resolve;
+    const seed={id:"local:seed",summary:"Reading",past:"Read"};
+    let data=new Map([["seed",seed]]), enabled=true, resolve;
     const signal={get:()=>data,set:v=>data=v};
     const family={kind:"signal-family",resolve:(scope,chain,k)=>{assert.equal(k,key);return signal}};
     const client={getFeatureGate:()=>({value:enabled})};
@@ -100,11 +101,12 @@ test("watched background turn shares Desktop pending, completion and failure sta
         FkWE:{f:()=>({items,status:"in_progress"})},NQNw:{c:item=>({grouping:"groupable",item})}};
     const mock=Object.assign(k=>modules[k],{m:modules});
     const window={};window.top=window;
-    const run=vm.runInNewContext("("+require("./renderer-fixture.cjs")("activity").replace("await import(entry.src)","await Promise.resolve({__webpack_require__:mock})")+")",
+    const run=vm.runInNewContext("("+require("./renderer-fixture.cjs")("activity").replace(")).value","))").replace("await import(entry.src)","await Promise.resolve({__webpack_require__:mock})")+")",
         {window,mock,Map,location:{origin:"app://-"},document:{getElementById:()=>root,documentElement:{lang:"en"},
             scripts:[{src:"app://-/assets/348410.05d7693a3f.js"}]}});
     const hint={Key:"a",Turn:turn,Context:"Checking",Tool:"git status"};
-    const read=()=>run([id,turn,"","background",hint]);
+    const evaluate=()=>run([id,turn,"","background",hint]);
+    const read=async ()=>(await evaluate()).value;
     const tick=()=>new Promise(r=>setImmediate(r));
     enabled=false;read();await tick();enabled=true;
     chat.requests.push({});read();await tick();chat.requests=[];
@@ -125,16 +127,60 @@ test("watched background turn shares Desktop pending, completion and failure sta
     read();await tick();resolve(null);await tick();read();await tick();
     assert.equal(calls.length,2);
     assert.equal(data.get("b"),null);
+    const wrapped={context:"Checking",tools:["git status"],heading:seed};
+    data=new Map([["seed",wrapped]]);
+    hint.Key="new";
+    const native=evaluate();await tick();
+    assert.equal(data.get("new"),"pending");
+    route.location.pathname="/local/"+id;
+    resolve({summary:"Reviewing",past:"Reviewed"});
+    assert.equal((await native).status,"ready");
+    const result=data.get("new");
+    assert.deepEqual([...result.tools],["git status"]);
+    assert.equal(result.context,"Checking");
+    assert.equal(result.heading.id,"local:new");
+    assert.equal(JSON.parse(await read()).new.past,"Reviewed");
+    route.location.pathname="/local/other";
+    data.set("refined:new",{...wrapped,heading:{...result.heading,past:"Reviewed tests"}});
+    assert.equal(JSON.parse(await read()).new.past,"Reviewed tests");
+    assert.equal(calls.length,3);
+    hint.Key="failed";
+    const failed=read();await tick();resolve(null);await failed;
+    assert.equal(data.get("failed").heading,null);
+    hint.Key="race";
+    const race=read();await tick();
+    data.set("race",{...wrapped,heading:{...seed,id:"local:race"}});
+    resolve({summary:"Late",past:"Late"});
+    assert.equal(JSON.parse(await race).race.past,"Read");
+    assert.equal(data.get("race").heading.past,"Read");
+    let i=0;
+    for(const entries of [[],[["x","pending"]],[["seed",{unknown:true}]],
+            [["seed",wrapped],["old",{...seed,id:"local:old"}]]]){
+        hint.Key="fallback"+i++;
+        const original=data=new Map(entries), count=calls.length;
+        const first=evaluate();await tick();
+        const second=await evaluate();
+        assert.equal(second.status,"activity-cache");
+        assert.equal(calls.length,count+1);
+        resolve({summary:"Working",past:"Worked"});
+        const reply=await first;
+        assert.equal(reply.status,"activity-cache");
+        assert.equal(JSON.parse(reply.value)[hint.Key].past,"Worked");
+        assert.equal(JSON.parse(await read())[hint.Key].past,"Worked");
+        assert.equal(data,original);
+        assert.equal(calls.length,count+1);
+    }
+    const count=calls.length;
     // Offscreen turns can lose both the native projection and cache family.
     scope.familyBindings.clear();
     delete modules.FkWE;
     delete modules.NQNw;
     hint.Key="c";
     const pending=read();await tick();
-    assert.equal(calls.length,3);
+    assert.equal(calls.length,count+1);
     resolve({summary:"Checking",past:"Checked"});
     const response=JSON.parse(await pending);
     assert.equal(response.c.past,"Checked");
     assert.equal(JSON.parse(await read()).c.past,"Checked");
-    assert.equal(calls.length,3);
+    assert.equal(calls.length,count+1);
 });

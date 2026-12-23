@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -114,6 +115,150 @@ func TestProjectionBoundaries(t *testing.T) {
 		t.Fatal(rows)
 	}
 	checkDesktopPages(t, home, th, tr)
+	t.Run("desktop inherited history", func(t *testing.T) {
+		const parent = "00000000-0000-7000-8000-000000000001"
+		const child = "00000000-0000-7000-8000-000000000002"
+		dir := filepath.Join(home, "sessions", time.UnixMilli(0).Format("2006/01/02"))
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		write := func(path string, body []byte) {
+			t.Helper()
+			if err := os.WriteFile(path, body, 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		write(filepath.Join(dir, "rollout-example-"+fixtureThread+"_"+parent+".jsonl"), raw)
+		for _, table := range []string{"thread_items", "thread_turns", "thread_history_projection_state"} {
+			exec("UPDATE " + table + " SET thread_id='" + parent + "'")
+		}
+		defer func() {
+			exec("DELETE FROM thread_history_projection_state WHERE thread_id='" + child + "'; UPDATE thread_history_projection_state SET items_revision_byte_offset=next_rollout_byte_offset; UPDATE thread_items SET updated_at_ordinal=rollout_ordinal")
+			for _, table := range []string{"thread_items", "thread_turns", "thread_history_projection_state"} {
+				exec("UPDATE " + table + " SET thread_id='" + leaf + "'")
+			}
+		}()
+		branch := thread{ID: child, Path: filepath.Join(dir, "rollout-example-"+child+".jsonl"), HistoryMode: "paginated"}
+		header := func(cut, offset int, owner string) {
+			body := []byte(fmt.Sprintf(`{"type":"session_meta","payload":{"id":"%s","forked_from_id":"%s","history_mode":"paginated","history_base":{"thread_id":"%s","end_ordinal_exclusive":%d,"end_byte_offset":%d}}}`+"\n", child, owner, parent, cut, offset))
+			write(branch.Path, body)
+			exec(fmt.Sprintf("DELETE FROM thread_history_projection_state WHERE thread_id='%s'; INSERT INTO thread_history_projection_state VALUES('%s',%d,%d,35)", child, child, len(body), len(body)))
+		}
+		check := func(want bool) {
+			t.Helper()
+			line := []byte(fmt.Sprintf(`{"params":{"threadId":"%s","turnId":"%s","limit":1,"sortDirection":"desc"}}`, child, id))
+			r := desktopItems(home, branch, map[string]turn{id: tr}, line)
+			if (r != nil) != want {
+				t.Fatalf("inherited page eligibility want %t", want)
+			}
+		}
+		header(29, len(raw), fixtureThread)
+		check(true)
+		checkDesktopPages(t, home, branch, tr)
+		if projectedItems(context.Background(), home, branch, tr) != nil || projectedOpening(context.Background(), home, branch, id) != nil {
+			t.Fatal("non-desktop path crossed fork")
+		}
+		exec("UPDATE thread_items SET updated_at_ordinal=29 WHERE item_id='ask'")
+		check(false)
+		exec("UPDATE thread_items SET updated_at_ordinal=22 WHERE item_id='ask'")
+		exec("UPDATE thread_history_projection_state SET items_revision_byte_offset=0 WHERE thread_id='" + child + "'")
+		check(false)
+		header(28, len(raw), fixtureThread)
+		check(false)
+		header(29, len(raw)-1, fixtureThread)
+		check(false)
+		header(29, len(raw), leaf)
+		check(false)
+		header(29, len(raw), fixtureThread)
+		exec("UPDATE thread_history_projection_state SET items_revision_byte_offset=0 WHERE thread_id='" + parent + "'")
+		check(false)
+	})
+	// A newly branched thread has no separate revision suffix.
+	fork := th
+	fork.ID = leaf
+	fork.Path = filepath.Join(home, "sessions", "rollout-2026-12-23T15-43-11-"+leaf+".jsonl")
+	checkFork := func(header []byte, want int) {
+		t.Helper()
+		if err := os.WriteFile(fork.Path, header, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if got := len(projectedItems(context.Background(), home, fork, tr)); got != want {
+			t.Fatalf("fork rows %d want %d", got, want)
+		}
+	}
+	checkFork(raw, 0) // Parent metadata cannot authorize a branch read.
+	forkHeader := bytes.Replace(raw, []byte(fixtureThread), []byte(leaf), 1)
+	checkFork(bytes.Replace(forkHeader, []byte(":20"), []byte(":21"), 1), 0)
+	checkFork(forkHeader, 2)
+	exec("UPDATE thread_turns SET status='inProgress',completed_at=NULL,rollout_end_ordinal=NULL,rollout_end_byte_offset=NULL")
+	th.Status.Type = "active"
+	tr.Status = "inProgress"
+	tr.CompletedAt = 0
+	fork.Status = th.Status
+	checkFork(forkHeader, 2)
+	if len(get()) != 2 {
+		t.Fatal("missing active projection")
+	}
+	if desktopItems(home, th, map[string]turn{id: tr}, []byte(fmt.Sprintf(`{"params":{"threadId":"%s","turnId":"%s","limit":20,"sortDirection":"desc"}}`, fixtureThread, id))) != nil {
+		t.Fatal("active desktop page was intercepted")
+	}
+	b := newBroker(nil)
+	svcLive := &service{rpc: b, projectionHome: home}
+	readIDs := func(want string) {
+		t.Helper()
+		part, err := svcLive.turnMessages(context.Background(), th, tr, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := ""
+		for _, m := range part.messages {
+			got += m["id"].(string) + " "
+		}
+		if got != want {
+			t.Fatalf("messages %q want %q", got, want)
+		}
+	}
+	emit := func(method, status string) {
+		ev, _ := json.Marshal(object{"method": method, "params": object{"threadId": th.ID, "turnId": id, "item": object{"id": "tool", "type": "commandExecution", "command": "test", "status": status}}})
+		b.observe(ev)
+	}
+	readIDs("reply ask ")
+	emit("item/started", "inProgress")
+	readIDs("tool reply ask ")
+	b.observe([]byte(fmt.Sprintf(`{"method":"item/started","params":{"threadId":"%s","turnId":"%s","item":{"type":"commandExecution","command":"parallel","id":"parallel"}}}`, th.ID, id)))
+	emit("item/completed", "completed")
+	readIDs("parallel tool reply ask ")
+	b.observe([]byte(fmt.Sprintf(`{"method":"turn/completed","params":{"threadId":"%s","turn":{"id":"%s"}}}`, th.ID, id)))
+	readIDs("reply ask ")
+	emit("item/completed", "completed")
+	readIDs("tool reply ask ")
+	exec(`INSERT INTO thread_items VALUES('` + leaf + `','` + id + `','{"type":"commandExecution","id":"tool","command":"test","status":"completed"}','tool',4,5,26,26)`)
+	readIDs("tool reply ask ")
+	exec("DELETE FROM thread_items WHERE item_id='tool'")
+	readIDs("reply ask ")
+	th.Status.Type = "idle"
+	if get() != nil {
+		t.Fatal("idle status accepted")
+	}
+	th.Status.Type = "active"
+	exec("UPDATE thread_history_projection_state SET items_revision_byte_offset=0")
+	if get() != nil {
+		t.Fatal("stale active projection accepted")
+	}
+	native := &leafReplay{th: th, tr: tr}
+	native.b = newBroker(native)
+	svcLive.rpc = native.b
+	if _, err := svcLive.turnMessages(context.Background(), th, tr, nil); err == nil || err.Error() != "unexpected native fallback: thread/items/list" {
+		t.Fatal("missing native fallback", err)
+	}
+	exec(fmt.Sprintf("UPDATE thread_history_projection_state SET items_revision_byte_offset=%d", len(raw)))
+	exec("UPDATE thread_turns SET status='completed',completed_at=100,rollout_end_ordinal=28,rollout_end_byte_offset=100")
+	if get() != nil {
+		t.Fatal("completion race accepted")
+	}
+	tr.Status = "completed"
+	tr.CompletedAt = 100
+	th.Status.Type = ""
 	// Exercise both projection filtering and the full broker pagination path.
 	for _, item := range []string{
 		`{"type":"subAgentActivity","model":"test","reasoningEffort":"medium","id":"reply","kind":"started","agentThreadId":"child","agentPath":"/root/child"}`,
@@ -249,4 +394,69 @@ func TestInitialPreview(t *testing.T) {
 	check(legacy)
 	f.b.broadcast(fixtureThread, "item/completed")
 	check(readFeed(t, ws))
+}
+
+// Exercise the actual mobile WebSocket, with read-only metadata supplied by
+// the operator. No CLI instance, model call or phone pairing is required.
+type leafReplay struct {
+	b  *broker
+	th thread
+	tr turn
+}
+
+func (r *leafReplay) Write(line []byte) (int, error) {
+	var q struct{ ID, Method string }
+	if err := json.Unmarshal(line, &q); err != nil {
+		return 0, err
+	}
+	result := object{}
+	switch q.Method {
+	case "thread/read":
+		result["thread"] = r.th
+	case "thread/turns/list":
+		result["data"] = []turn{r.tr}
+	case "thread/queue/list":
+	default:
+		return 0, fmt.Errorf("unexpected native fallback: %s", q.Method)
+	}
+	reply, _ := json.Marshal(object{"id": q.ID, "result": result})
+	r.b.consume(reply)
+	return len(line), nil
+}
+
+func TestActiveLeafReplay(t *testing.T) {
+	raw := os.Getenv("CODIREX_ACTIVE_LEAF")
+	if raw == "" {
+		t.Skip("No active leaf selected")
+	}
+	var input struct {
+		Home   string
+		Thread thread
+		Turn   turn
+		IDs    []string
+	}
+	if json.Unmarshal([]byte(raw), &input) != nil || len(input.IDs) == 0 {
+		t.Fatal("invalid metadata")
+	}
+	r := &leafReplay{th: input.Thread, tr: input.Turn}
+	r.b = newBroker(r)
+	s := &service{rpc: r.b, projectionHome: input.Home}
+	for n := 0; n < 3; n++ {
+		start := time.Now()
+		ws := openFeed(t, s, r.th.ID)
+		ws.SetReadLimit(32 << 20)
+		frame := readFeed(t, ws)
+		elapsed := time.Since(start)
+		ws.CloseNow()
+		msgs := frame["messages"].([]any)
+		if len(msgs) != len(input.IDs) {
+			t.Fatalf("visible count %d want %d", len(msgs), len(input.IDs))
+		}
+		for i, m := range msgs {
+			if m.(map[string]any)["id"] != input.IDs[i] {
+				t.Fatalf("wrong item at %d", i)
+			}
+		}
+		t.Logf("first full frame %s, %d ordered messages", elapsed, len(msgs))
+	}
 }

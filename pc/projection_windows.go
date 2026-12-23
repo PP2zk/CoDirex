@@ -12,13 +12,13 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
 
-// Read only the projection corresponding to the file named by thread/read.
-// No discovery by phone-supplied path, no ancestor file reads, no migrations.
+// Only the native initialization response supplies the local projection root.
 func localProjectionHome(line []byte) string {
 	var init struct {
 		Result struct{ CodexHome string }
@@ -34,14 +34,19 @@ func localProjectionHome(line []byte) string {
 	return init.Result.CodexHome
 }
 
+type historyBase struct {
+	ID     string `json:"thread_id"`
+	Floor  int64  `json:"end_ordinal_exclusive"`
+	Offset int64  `json:"end_byte_offset"`
+}
+
 type rolloutHeader struct {
 	Type    string
 	Payload struct {
 		ID   string
-		Mode string `json:"history_mode"`
-		Base struct {
-			Floor int64 `json:"end_ordinal_exclusive"`
-		} `json:"history_base"`
+		Mode string      `json:"history_mode"`
+		Fork string      `json:"forked_from_id"`
+		Base historyBase `json:"history_base"`
 	}
 }
 
@@ -74,8 +79,10 @@ func projectionRows(ctx context.Context, home string, t thread, tr turn, opening
 		!uuid.MatchString(t.ID) || !uuid.MatchString(tr.ID) {
 		return nil
 	}
-	if !opening && (tr.RootTurnID != tr.ID ||
-		(tr.Status != "completed" && tr.Status != "interrupted") || tr.CompletedAt <= 0) {
+	// Only the mobile reader can join an open root turn to broker events.
+	active := !opening && page == nil && tr.Status == "inProgress" && tr.CompletedAt == 0 && t.Status.Type == "active"
+	finished := (tr.Status == "completed" || tr.Status == "interrupted") && tr.CompletedAt > 0
+	if !opening && (tr.RootTurnID != tr.ID || (!active && !finished)) {
 		return nil
 	}
 	home = strings.TrimPrefix(home, `\\?\`)
@@ -84,11 +91,62 @@ func projectionRows(ctx context.Context, home string, t thread, tr turn, opening
 		return nil
 	}
 	stem := strings.TrimSuffix(filepath.Base(path), ".jsonl")
-	if len(stem) < 37 || !strings.HasSuffix(stem[:len(stem)-36], t.ID+"_") {
-		return nil
+	// A fresh desktop fork stores its own items under the thread ID.
+	// Later revisions use a separate leaf.
+	leaf := t.ID
+	if !strings.HasSuffix(stem, "-"+t.ID) {
+		if len(stem) < 37 || !strings.HasSuffix(stem[:len(stem)-36], t.ID+"_") {
+			return nil
+		}
+		leaf = stem[len(stem)-36:]
+		if !uuid.MatchString(leaf) {
+			return nil
+		}
 	}
-	leaf := stem[len(stem)-36:]
-	if !uuid.MatchString(leaf) {
+	return readSegment(ctx, home, path, t.ID, leaf, tr, opening, active, page, historyBase{}, 0)
+}
+
+// Follow only a verified header reference. UUIDv7 dates narrow lookup to one
+// session directory. Unknown naming, duplicate matches and moved files fall back.
+func basePath(home string, meta rolloutHeader) (string, string) {
+	b := meta.Payload.Base
+	if !uuid.MatchString(b.ID) || b.ID[14] != '7' || b.Offset <= 0 {
+		return "", ""
+	}
+	ms, err := strconv.ParseInt(b.ID[:8]+b.ID[9:13], 16, 64)
+	if err != nil {
+		return "", ""
+	}
+	dir := filepath.Join(home, "sessions", time.UnixMilli(ms).Format("2006/01/02"))
+	files, err := os.ReadDir(dir)
+	if err != nil {
+		return "", ""
+	}
+	var path, owner string
+	for _, f := range files {
+		name := f.Name()
+		if !strings.HasPrefix(name, "rollout-") || !strings.HasSuffix(name, b.ID+".jsonl") {
+			continue
+		}
+		if path != "" {
+			return "", ""
+		}
+		prefix := strings.TrimSuffix(name, b.ID+".jsonl")
+		owner = b.ID
+		if strings.HasSuffix(prefix, "_") && len(prefix) >= 38 {
+			owner = prefix[len(prefix)-37 : len(prefix)-1]
+			prefix = prefix[:len(prefix)-37]
+		}
+		if !strings.HasSuffix(prefix, "-") || !uuid.MatchString(owner) || (owner != meta.Payload.ID && owner != meta.Payload.Fork) {
+			return "", ""
+		}
+		path = filepath.Join(dir, name)
+	}
+	return path, owner
+}
+
+func readSegment(ctx context.Context, home, path, owner, leaf string, tr turn, opening, active bool, page *desktopItemPage, limit historyBase, depth int) []entry {
+	if ctx.Err() != nil {
 		return nil
 	}
 	file, before, err := openLocal(path)
@@ -99,15 +157,38 @@ func projectionRows(ctx context.Context, home string, t thread, tr turn, opening
 	raw, err := bufio.NewReader(io.LimitReader(file, 1<<20)).ReadBytes('\n')
 	var meta rolloutHeader
 	if err != nil || json.Unmarshal(raw, &meta) != nil || meta.Type != "session_meta" ||
-		meta.Payload.ID != t.ID || meta.Payload.Mode != "paginated" || meta.Payload.Base.Floor <= 0 {
+		meta.Payload.ID != owner || meta.Payload.Mode != "paginated" || meta.Payload.Base.Floor <= 0 {
 		return nil
 	}
-	// Only UUIDs, fixed enum literals and integers enter this single SELECT.
+	if depth > 0 {
+		// The child points to an exclusive ordinal and a complete JSONL prefix.
+		var end [1]byte
+		if limit.Floor <= meta.Payload.Base.Floor || limit.Offset > before.Size() {
+			return nil
+		}
+		if _, err := file.ReadAt(end[:], limit.Offset-1); err != nil || end[0] != '\n' {
+			return nil
+		}
+	}
+	// Only validated UUIDs, fixed enum literals and integers enter the queries.
 	predicate := "t.status IN ('completed','interrupted') AND t.completed_at>0 AND t.first_user_item_id=i.item_id AND NOT EXISTS (SELECT 1 FROM thread_items prev WHERE prev.thread_id=i.thread_id AND prev.turn_id=i.turn_id AND prev.rollout_ordinal<=i.rollout_ordinal AND prev.item_id<>i.item_id)"
 	order := "ASC LIMIT 1"
 	if !opening {
 		predicate = fmt.Sprintf("t.status='%s' AND t.completed_at=%d", tr.Status, tr.CompletedAt)
 		order = "DESC"
+	}
+	if active {
+		predicate = `t.status='inProgress' AND t.completed_at IS NULL
+ AND t.rollout_end_ordinal IS NULL AND t.rollout_end_byte_offset IS NULL
+ AND t.first_user_item_id=(SELECT first.item_id FROM thread_items first WHERE first.thread_id=t.thread_id AND first.turn_id=t.turn_id ORDER BY first.rollout_ordinal LIMIT 1)
+ AND NOT EXISTS (SELECT 1 FROM thread_turns newer WHERE newer.thread_id=t.thread_id AND newer.rollout_ordinal>t.rollout_ordinal)`
+	} else {
+		predicate += fmt.Sprintf(" AND t.rollout_end_ordinal BETWEEN t.rollout_ordinal AND p.next_rollout_ordinal-1 AND t.rollout_end_byte_offset BETWEEN 1 AND %d", before.Size())
+	}
+	if depth > 0 {
+		predicate += fmt.Sprintf(` AND p.next_rollout_ordinal>=%[1]d AND t.rollout_end_ordinal<%[1]d AND t.rollout_end_byte_offset<=%[2]d
+ AND NOT EXISTS (SELECT 1 FROM thread_items j WHERE j.thread_id=t.thread_id AND j.turn_id=t.turn_id
+ AND (j.rollout_ordinal>=%[1]d OR j.updated_at_ordinal>=%[1]d))`, limit.Floor, limit.Offset)
 	}
 	boundary := ""
 	if page != nil {
@@ -124,8 +205,6 @@ func projectionRows(ctx context.Context, home string, t thread, tr turn, opening
  AND EXISTS (SELECT 1 FROM thread_turns t JOIN thread_history_projection_state p USING(thread_id)
  WHERE t.thread_id='%[1]s' AND t.turn_id='%[2]s' AND t.root_turn_id=t.turn_id
  AND %[3]s AND t.rollout_ordinal>%[5]d
- AND t.rollout_end_ordinal BETWEEN t.rollout_ordinal AND p.next_rollout_ordinal-1
- AND t.rollout_end_byte_offset BETWEEN 1 AND %[6]d
  AND (t.first_user_item_id IS NULL OR EXISTS (SELECT 1 FROM thread_items u WHERE u.thread_id=t.thread_id AND u.turn_id=t.turn_id AND u.item_id=t.first_user_item_id))
  AND (t.final_agent_item_id IS NULL OR EXISTS (SELECT 1 FROM thread_items a WHERE a.thread_id=t.thread_id AND a.turn_id=t.turn_id AND a.item_id=t.final_agent_item_id))
  AND p.next_rollout_byte_offset=%[6]d AND p.items_revision_byte_offset=%[6]d
@@ -183,11 +262,32 @@ func projectionRows(ctx context.Context, home string, t thread, tr turn, opening
 		rows = append(rows, e)
 		return true
 	})
+	// Only completed desktop pages can traverse a base. Never join split
+	// turns, retry failed decodes or bypass native authorization on mobile.
+	if ok && len(rows) == 0 && page != nil && depth < 8 && ctx.Err() == nil {
+		b := meta.Payload.Base
+		if next, parent := basePath(home, meta); next != "" && canFollowBase(home, leaf, tr.ID, b.Floor, limit.Floor, before.Size()) {
+			rows = readSegment(ctx, home, next, parent, b.ID, tr, false, false, page, b, depth+1)
+		}
+	}
 	after, err := os.Stat(path)
-	if !ok || len(rows) == 0 || err != nil || !os.SameFile(before, after) || before.Size() != after.Size() || !before.ModTime().Equal(after.ModTime()) {
+	if !ok || len(rows) == 0 || (active && rows[len(rows)-1].Item.Type != "userMessage") || err != nil || !os.SameFile(before, after) || before.Size() != after.Size() || !before.ModTime().Equal(after.ModTime()) {
 		return nil
 	}
 	return rows
+}
+
+// A missing page can also mean a stale index, an invalid cursor or a
+// split turn. Continue only across fully indexed, unrelated segments.
+func canFollowBase(home, leaf, turnID string, floor, ceiling, size int64) bool {
+	sql := fmt.Sprintf(`SELECT 1 FROM thread_history_projection_state
+ WHERE thread_id='%[1]s' AND next_rollout_byte_offset=%[2]d AND items_revision_byte_offset=%[2]d
+ AND next_rollout_ordinal>%[3]d AND next_rollout_ordinal>=%[4]d
+ AND NOT EXISTS (SELECT 1 FROM thread_turns WHERE thread_id='%[1]s' AND turn_id='%[5]s')
+ AND NOT EXISTS (SELECT 1 FROM thread_items WHERE thread_id='%[1]s' AND turn_id='%[5]s')`, leaf, size, floor, ceiling, turnID)
+	found := false
+	ok := readProjection(filepath.Join(home, "thread_history_1.sqlite"), sql, func([]string) bool { found = true; return true })
+	return ok && found
 }
 
 // Windows ships SQLite. Keep the callback registered once, and pass only a

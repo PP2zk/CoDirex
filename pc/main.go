@@ -54,6 +54,7 @@ type broker struct {
 	projectRevision atomic.Uint64
 	pending         sync.Map
 	editReceipt     atomic.Pointer[editReceipt]
+	tail            activeTail
 	streams         sync.Map
 	compactions     sync.Map // thread ID -> current compaction
 	watchers        sync.Map
@@ -92,6 +93,7 @@ func (b *broker) observe(line []byte) {
 	}
 	if e.Method == "account/updated" {
 		b.paging.invalidate("")
+		b.tail.clear("")
 		b.suggestions.reset("")
 		b.predictions.observe(e.Method, "", nil)
 	}
@@ -140,6 +142,16 @@ func (b *broker) observe(line []byte) {
 	}
 	if e.Method == "thread/closed" || e.Method == "thread/archived" || (e.Method == "thread/status/changed" && p.Status.Type == "notLoaded") {
 		b.accessProfiles.Delete(p.ThreadID)
+	}
+	switch e.Method {
+	case "item/started", "item/completed":
+		b.tail.observe(p.ThreadID, p.TurnID, e.Method == "item/completed", line)
+	case "turn/started", "turn/completed", "thread/closed", "thread/archived", "thread/rolledBack", "thread/reverted", "thread/rollback":
+		b.tail.clear(p.ThreadID)
+	case "thread/status/changed":
+		if p.Status.Type == "notLoaded" || p.Status.Type == "idle" || p.Status.Type == "systemError" {
+			b.tail.clear(p.ThreadID)
+		}
 	}
 	b.approvals.observe(e.Method, p.ThreadID, p.TurnID, p.Turn.ID, p.Item.Type, p.Item.ID, line)
 	if e.Method == "thread/archived" || (e.Method == "item/completed" && p.Item.Type == "userMessage") {

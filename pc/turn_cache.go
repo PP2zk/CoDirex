@@ -120,6 +120,23 @@ func (s *service) turnMessages(ctx context.Context, t thread, tr turn, preview f
 		})
 	}
 	indexed := projectedItems(ctx, s.projectionHome, t, tr)
+	if tr.Status == "inProgress" && t.Status.Type == "active" && s.projectionHome != "" && t.HistoryMode == "paginated" && ok {
+		// The file can advance just before its SQLite transaction commits.
+		// Retry once on the same authorized leaf, then let Desktop answer.
+		if indexed == nil && tr.RootTurnID == tr.ID {
+			select {
+			case <-ctx.Done():
+				return turnContent{}, ctx.Err()
+			case <-time.After(35 * time.Millisecond):
+				indexed = projectedItems(ctx, s.projectionHome, t, tr)
+			}
+		}
+		if indexed != nil {
+			indexed = b.tail.merge(id, tr.ID, indexed)
+		}
+	} else if tr.Status == "inProgress" {
+		indexed = nil
+	}
 	m, err := s.readTurnItems(ctx, id, tr.ID, &opening, indexed, preview, observers...)
 	content := turnContent{messages: m, opening: opening, changes: saved.report().summary()}
 	if hint.Key != "" && !hint.blocked {

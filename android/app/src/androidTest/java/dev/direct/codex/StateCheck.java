@@ -90,6 +90,7 @@ public final class StateCheck extends Instrumentation {
                 throw new AssertionError("Use a clean test profile");
             Pc a=new Pc("10.0.2.2:8731","a",new byte[]{1,2,3});
             Pc b=new Pc("10.0.2.3:8732","b",new byte[]{4,5,6});
+            a.pairedAt=99;
             vault.save(a);
             if(!Vault.same(new Vault(app).load(),a)) throw new AssertionError("Single host migration");
             vault.setDictation(a,true);
@@ -110,6 +111,28 @@ public final class StateCheck extends Instrumentation {
                 throw new AssertionError("Duplicate address accepted");
             } catch(Pc.Failure expected) {}
             vault.save(a);
+            String host=Alerts.key(a);
+            org.json.JSONObject old=new org.json.JSONObject().put("id","old").put("completion","before").put("completedAt",99);
+            Alerts.observe(app,host,old);
+            if (Alerts.unreadMillis(app,host,old,103000)!=0 || Alerts.canNotify(app,host,old,103000)
+                || !Alerts.notificationRead(app,host,"old","before")) throw new AssertionError("Pairing backlog");
+            Alerts.observe(app,Alerts.key(b),old);
+            if (!Alerts.canNotify(app,Alerts.key(b),old,103000)) throw new AssertionError("Reset existing host on upgrade");
+            String branch="00000000-1000-7000-8000-000000000001";
+            String inherited="00000000-0fff-7000-8000-000000000002";
+            org.json.JSONObject fork=new org.json.JSONObject().put("id",branch).put("completion",inherited).put("completedAt",101);
+            Alerts.observe(app,host,fork);
+            if (Alerts.unreadMillis(app,host,fork,103000)!=0 || Alerts.canNotify(app,host,fork,103000))
+                throw new AssertionError("Inherited completion");
+            Alerts.latest(app).edit().putBoolean("read/"+host+"/"+branch,false).apply();
+            Alerts.observe(app,host,new org.json.JSONObject().put("id",branch));
+            if (!Alerts.notificationRead(app,host,branch,inherited)) throw new AssertionError("Cached branch dot");
+            org.json.JSONObject fresh=new org.json.JSONObject().put("id",branch)
+                .put("completion","00000000-1001-7000-8000-000000000003").put("completedAt",102);
+            Alerts.observe(app,host,fresh);
+            Alerts.observe(app,host,fork);
+            if (!Alerts.canNotify(app,host,fresh,103000) || Alerts.unreadMillis(app,host,fresh,103000)<=0)
+                throw new AssertionError("Missed new branch completion");
             Pc moved=vault.updateAddress(a,"10.0.2.8:8733");
             if(!vault.load().displayName().equals("Studio PC")) throw new AssertionError("Lost computer name");
             if(vault.all().size()!=2 || !vault.load().address.equals(moved.address)) throw new AssertionError("Address change");
@@ -134,6 +157,7 @@ public final class StateCheck extends Instrumentation {
             Alerts.replySeen(app,a,"chat","unmatched");
             Alerts.prefs(app).edit().putString("recent/"+key,"sent").apply();
             vault.forget(moved);
+            if (Alerts.latest(app).contains("paired/"+host)) throw new AssertionError("Retained pairing cutoff");
             for (String prefix:new String[]{"","at/","read/","pending/"})
                 if (Alerts.latest(app).contains(prefix+key)) throw new AssertionError("Retained "+prefix+" after Forget");
             if (Alerts.prefs(app).contains("recent/"+key)) throw new AssertionError("Delivery history survived Forget");

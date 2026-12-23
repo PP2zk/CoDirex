@@ -23,12 +23,18 @@ type desktopHistory struct {
 type historyRequest struct {
 	method, thread string
 	snapshot       *historySnapshot
+	page           *historyPage
 }
 type historySnapshot struct {
-	thread           thread
-	turns            map[string]turn
-	readID, listID   string
-	readAt, listedAt time.Time
+	thread      thread
+	readID      string
+	readAt      time.Time
+	head, older historyPage
+}
+type historyPage struct {
+	id    string
+	at    time.Time
+	turns map[string]turn
 }
 
 func (h *desktopHistory) enable(home string) {
@@ -56,21 +62,39 @@ func (h *desktopHistory) request(method, id, key string, line []byte) object {
 			snap = &historySnapshot{}
 			h.snapshots[key] = snap
 		}
+		q := historyRequest{method: method, thread: key, snapshot: snap}
 		if method == "thread/read" {
 			snap.readID = id
 			snap.readAt = time.Time{}
 		} else {
-			snap.listID = id
-			snap.listedAt = time.Time{}
+			// A cursor scan runs concurrently with first paint. Keep its
+			// authorization and expiry independent of the opening page.
+			var r struct{ Params struct{ Cursor string } }
+			if json.Unmarshal(line, &r) != nil {
+				break
+			}
+			q.page = &snap.head
+			if r.Params.Cursor != "" {
+				q.page = &snap.older
+			}
+			*q.page = historyPage{id: id}
 		}
-		h.pending[id] = historyRequest{method, key, snap}
+		h.pending[id] = q
 	case "thread/rollback", "thread/revert", "thread/archive", "thread/unarchive", "thread/close", "turn/start", "thread/unsubscribe":
 		delete(h.snapshots, key)
 	case "thread/items/list":
-		if snap != nil && time.Since(snap.readAt) < time.Minute && time.Since(snap.listedAt) < time.Minute {
-			th, turns := snap.thread, snap.turns
-			h.mu.Unlock()
-			return desktopItems(h.home, th, turns, line)
+		if snap != nil && time.Since(snap.readAt) < time.Minute {
+			var r struct{ Params struct{ TurnID string } }
+			if json.Unmarshal(line, &r) != nil {
+				break
+			}
+			for _, page := range []historyPage{snap.head, snap.older} {
+				if _, ok := page.turns[r.Params.TurnID]; ok && time.Since(page.at) < time.Minute {
+					th := snap.thread
+					h.mu.Unlock()
+					return desktopItems(h.home, th, page.turns, line)
+				}
+			}
 		}
 	}
 	h.mu.Unlock()
@@ -127,7 +151,7 @@ func (h *desktopHistory) reply(line []byte) {
 			snap.readAt = time.Now()
 		}
 	} else {
-		if snap.listID != id {
+		if q.page.id != id {
 			return
 		}
 		var r struct{ Data []turn }
@@ -138,8 +162,8 @@ func (h *desktopHistory) reply(line []byte) {
 		for _, t := range r.Data {
 			turns[t.ID] = t
 		}
-		snap.turns = turns
-		snap.listedAt = time.Now()
+		q.page.turns = turns
+		q.page.at = time.Now()
 	}
 }
 

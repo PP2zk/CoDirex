@@ -165,6 +165,7 @@ final class Vault {
         hosts.removeIf(saved->Arrays.equals(saved.certificate(),pc.certificate()));
         hosts.add(0,pc);
         write(hosts);
+        if (pc.pairedAt>0) Alerts.recordPairing(app,pc);
         bind(pc);
         try {
             KeyStore store=KeyStore.getInstance("AndroidKeyStore");
