@@ -107,28 +107,39 @@ func (s *service) projectFolder(ctx context.Context, projectID string) string {
 	return dir
 }
 
-func (s *service) resolveReply(ctx context.Context, q request, ref, projectID string) (string, error) {
+func (s *service) resolveReply(ctx context.Context, q request, ref string, t thread) (string, string, error) {
 	path := fileRef(ref)
 	abs := localDrive(path)
 	if path == "" || (!abs && !filepath.IsLocal(path)) {
-		return "", fs.ErrPermission
+		return "", "", fs.ErrPermission
 	}
 	e, _, err := s.original(ctx, q)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	if e.Item.Type != "agentMessage" || !replyMentions(e.Item.Text, ref, abs) {
-		return "", fs.ErrPermission
+		return "", "", fs.ErrPermission
 	}
 	if abs {
-		return filepath.Clean(path), nil
+		return filepath.Clean(path), "", nil
 	}
 	// A mutable working directory is not an authority for relative links.
-	base := s.projectFolder(ctx, projectID)
-	if base == "" {
-		return "", fs.ErrPermission
+	var base string
+	if t.ProjectID != "" {
+		base = s.projectFolder(ctx, t.ProjectID)
+	} else {
+		if t.Path == "" {
+			t, err = s.read(ctx, q.ID)
+			if err != nil || t.ProjectID != "" {
+				return "", "", fs.ErrPermission
+			}
+		}
+		base = replyDirectory(ctx, s.projectionHome, t, q)
 	}
-	return filepath.Join(base, path), nil
+	if base == "" {
+		return "", "", fs.ErrPermission
+	}
+	return filepath.Join(base, path), base, nil
 }
 
 var assetTypes = map[string]string{
@@ -290,7 +301,7 @@ func (a api) serveFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	projectID := page.Data[0].ProjectID
-	path, err := a.resolveReply(ctx, q, v.Get("path"), projectID)
+	path, base, err := a.resolveReply(ctx, q, v.Get("path"), page.Data[0])
 	if err != nil {
 		fileError(w, err)
 		return
@@ -306,6 +317,11 @@ func (a api) serveFile(w http.ResponseWriter, r *http.Request) {
 			resource = resource[1:]
 		}
 		asset := filepath.Clean(resource)
+		// A projectless relative document must not grant access above its turn directory.
+		if projectID == "" && base != "" && !underDir(base, asset) {
+			fileError(w, fs.ErrPermission)
+			return
+		}
 		if !a.previewAsset(ctx, projectID, path, asset) {
 			fileError(w, fs.ErrPermission)
 			return
