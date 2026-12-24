@@ -98,6 +98,12 @@ func checkDesktopPages(t *testing.T, home string, th thread, tr turn) {
 	items(object{}, true)
 	b.observe([]byte(`{"method":"thread/rolledBack","params":{"threadId":"` + th.ID + `"}}`))
 	items(object{}, false)
+	send("thread/resume", 10, object{}, false)
+	receive(10, object{"thread": th})
+	items(object{}, false)
+	send("thread/turns/list", 11, object{}, false)
+	receive(11, object{"data": []turn{tr}})
+	items(object{}, true)
 }
 func TestDesktopOutputDeferral(t *testing.T) {
 	for _, status := range []string{"completed", "failed"} {

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"sync"
 	"time"
 )
@@ -122,7 +123,10 @@ func (s *service) turnMessages(ctx context.Context, t thread, tr turn, preview f
 			}
 		})
 	}
-	indexed := projectedItems(ctx, s.projectionHome, t, tr)
+	start := time.Now()
+	trace := &historyTrace{}
+	projectionCtx := context.WithValue(ctx, historyTraceKey{}, trace)
+	indexed := projectedItems(projectionCtx, s.projectionHome, t, tr)
 	if tr.Status == "inProgress" && t.Status.Type == "active" && s.projectionHome != "" && t.HistoryMode == "paginated" && ok {
 		// The file can advance just before its SQLite transaction commits.
 		// Retry once on the same authorized leaf, then let Desktop answer.
@@ -131,7 +135,9 @@ func (s *service) turnMessages(ctx context.Context, t thread, tr turn, preview f
 			case <-ctx.Done():
 				return turnContent{}, ctx.Err()
 			case <-time.After(35 * time.Millisecond):
-				indexed = projectedItems(ctx, s.projectionHome, t, tr)
+				trace.retried = trace.reason
+				trace.reason = ""
+				indexed = projectedItems(projectionCtx, s.projectionHome, t, tr)
 			}
 		}
 		if indexed != nil {
@@ -140,6 +146,7 @@ func (s *service) turnMessages(ctx context.Context, t thread, tr turn, preview f
 	} else if tr.Status == "inProgress" {
 		indexed = nil
 	}
+	trace.record("mobile", start, indexed != nil)
 	m, err := s.readTurnItems(ctx, id, tr.ID, &opening, indexed, preview, observers...)
 	content := turnContent{messages: m, opening: opening, changes: saved.report().summary()}
 	if hint.Key != "" && !hint.blocked {
@@ -155,19 +162,29 @@ func (s *service) turnMessages(ctx context.Context, t thread, tr turn, preview f
 		markFinal(m, tr)
 	}
 	if err == nil && tr.Status == "completed" {
-		if automation != "" {
-			for _, msg := range m {
-				if msg["finalReply"] != true {
-					continue
-				}
-				text, _ := msg["text"].(string)
-				if h, valid := parseHeartbeat(automation, text); valid {
-					msg["text"] = h.Message
-					content.silent = h.Silent
-					s.decisions.Store(id, heartbeatState{tr.ID, automation, h.Silent})
-				}
-				break
+		for _, msg := range m {
+			if msg["finalReply"] != true {
+				continue
 			}
+			text, _ := msg["text"].(string)
+			if automation == "" && strings.Contains(text, "<heartbeat>") {
+				home := strings.TrimPrefix(s.projectionHome, `\\?\`)
+				path, leaf := historyLeaf(home, t)
+				_, automation = resumedTask(home, path, leaf, tr.ID)
+			}
+			if h, valid := parseHeartbeat(automation, text); valid {
+				if h.Body == "" {
+					msg["text"] = h.Message
+				} else {
+					msg["text"] = h.Body
+					if h.Message != "" {
+						msg["heartbeatSummary"] = h.Message
+					}
+				}
+				content.silent = h.Silent
+				s.decisions.Store(id, heartbeatState{tr.ID, automation, h.Silent})
+			}
+			break
 		}
 		s.history.put(k, content)
 	}

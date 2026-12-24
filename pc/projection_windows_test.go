@@ -116,6 +116,88 @@ func TestProjectionBoundaries(t *testing.T) {
 		t.Fatal(rows)
 	}
 	checkDesktopPages(t, home, th, tr)
+	t.Run("temporary index lag and fallback diagnostics", func(t *testing.T) {
+		root := t.TempDir()
+		t.Setenv("LOCALAPPDATA", root)
+		dir := filepath.Join(root, "CoDirex")
+		if err := os.Mkdir(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		historyLogging = true
+		defer func() { historyLogging = false }()
+		line, _ := json.Marshal(object{"params": object{"threadId": th.ID, "turnId": id, "limit": 1, "sortDirection": "desc"}})
+		exec("UPDATE thread_history_projection_state SET items_revision_byte_offset=0")
+		trace := &historyTrace{}
+		page := tracedDesktopItems(home, th, map[string]turn{id: tr}, line, trace)
+		trace.record("desktop", time.Now(), page != nil)
+		data, err := os.ReadFile(filepath.Join(dir, "history.log"))
+		if page != nil || err != nil || !bytes.Contains(data, []byte("path=index_lag")) || !bytes.Contains(data, []byte("retry=index_lag")) || bytes.Contains(data, []byte(id)) {
+			t.Fatal(err, string(data))
+		}
+		exec("UPDATE thread_history_projection_state SET items_revision_byte_offset=next_rollout_byte_offset")
+		if desktopItems(home, th, map[string]turn{id: tr}, line) == nil {
+			t.Fatal("failed after recovery")
+		}
+	})
+	t.Run("automation and interrupted continuation", func(t *testing.T) {
+		const next = "44444444-4444-4444-8444-444444444444"
+		defer func() {
+			exec(`DROP TABLE thread_turns;DROP TABLE thread_items;
+ ALTER TABLE saved_turns RENAME TO thread_turns;ALTER TABLE saved_items RENAME TO thread_items;
+ CREATE INDEX idx_thread_items_by_turn_page ON thread_items(thread_id,turn_id,rollout_ordinal);
+ DELETE FROM thread_history_projection_state; INSERT INTO thread_history_projection_state SELECT * FROM saved_projection; DROP TABLE saved_projection;`)
+			if err := os.WriteFile(path, raw, 0600); err != nil {
+				t.Fatal(err)
+			}
+		}()
+		exec(`CREATE TABLE saved_turns AS SELECT * FROM thread_turns;
+ CREATE TABLE saved_items AS SELECT * FROM thread_items;
+ CREATE TABLE saved_projection AS SELECT * FROM thread_history_projection_state;
+ ALTER TABLE thread_turns ADD COLUMN rollout_byte_offset;ALTER TABLE thread_items ADD COLUMN item_type;
+ UPDATE thread_items SET item_json='{"type":"functionCallOutput","id":"ask","name":"automation_run","namespace":"agent","kind":"automation","output":"<heartbeat><automation_id>job</automation_id>"}',item_type='functionCallOutput' WHERE item_id='ask';
+ UPDATE thread_turns SET status='inProgress',completed_at=NULL,rollout_end_ordinal=NULL,rollout_end_byte_offset=NULL,final_agent_item_id=NULL;`)
+		live := th
+		live.Status.Type = "active"
+		active := turn{ID: id, RootTurnID: id, Status: "inProgress"}
+		if len(projectedItems(context.Background(), home, live, active)) != 2 {
+			t.Fatal("automation fell back")
+		}
+		event := func(trigger string) {
+			line := fmt.Sprintf(`{"type":"event_msg","payload":{"type":"task_started","turn_id":"%s","turn_attribution":{"turn_id":"%s","turn_trigger":"%s"}}}`, next, next, trigger)
+			data := append(bytes.Clone(raw), []byte(line+"\n")...)
+			if err := os.WriteFile(path, data, 0600); err != nil {
+				t.Fatal(err)
+			}
+			exec(fmt.Sprintf("UPDATE thread_history_projection_state SET next_rollout_byte_offset=%d,items_revision_byte_offset=%d,next_rollout_ordinal=35", len(data), len(data)))
+		}
+		exec(fmt.Sprintf(`UPDATE thread_turns SET status='interrupted',completed_at=101,rollout_end_ordinal=28,rollout_end_byte_offset=100;
+ INSERT INTO thread_turns VALUES('%s','%s','%s','inProgress',NULL,29,NULL,NULL,NULL,NULL,%d);
+ INSERT INTO thread_items VALUES('%s','%s','{"type":"commandExecution","id":"cmd","command":"check"}','cmd',6,7,30,30,'commandExecution');`, leaf, next, next, len(raw), leaf, next))
+		active.ID, active.RootTurnID = next, next
+		event("composer")
+		if projectedItems(context.Background(), home, live, active) != nil {
+			t.Fatal("accepted unrelated task")
+		}
+		event("resume_interrupted_task")
+		if len(projectedItems(context.Background(), home, live, active)) != 1 {
+			t.Fatal("resume fell back")
+		}
+		exec(fmt.Sprintf(`UPDATE thread_turns SET status='completed',completed_at=105,rollout_end_ordinal=33,rollout_end_byte_offset=200,final_agent_item_id='end' WHERE turn_id='%s';
+ INSERT INTO thread_items VALUES('%s','%s','{"id":"end","type":"agentMessage","phase":"final_answer","text":"Body\n<heartbeat><automation_id>job</automation_id><decision>DONT_NOTIFY</decision><message>summary</message></heartbeat>"}','end',8,9,32,32,'agentMessage');`, next, leaf, next))
+		svc := &service{projectionHome: home}
+		if !svc.silentTurn(th, next) {
+			t.Fatal("resumed silent completion leaked")
+		}
+		active.Status, active.CompletedAt = "completed", 105
+		part, err := svc.turnMessages(context.Background(), th, active, nil)
+		if err != nil || !part.silent || part.messages[0]["heartbeatSummary"] != "summary" || part.messages[0]["text"] != "Body" {
+			t.Fatal("resumed render", err)
+		}
+		exec("UPDATE thread_items SET item_type='userMessage' WHERE item_id='cmd'")
+		if ok, _ := resumedTask(home, path, leaf, next); ok {
+			t.Fatal("crossed user input")
+		}
+	})
 	t.Run("desktop inherited history", func(t *testing.T) {
 		const parent = "00000000-0000-7000-8000-000000000001"
 		const child = "00000000-0000-7000-8000-000000000002"
@@ -434,11 +516,12 @@ func TestActiveLeafReplay(t *testing.T) {
 		t.Skip("No active leaf selected")
 	}
 	var input struct {
-		Silent bool
-		Home   string
-		Thread thread
-		Turn   turn
-		IDs    []string
+		Body, Summary string
+		Silent        bool
+		Home          string
+		Thread        thread
+		Turn          turn
+		IDs           []string
 	}
 	if json.Unmarshal([]byte(raw), &input) != nil || len(input.IDs) == 0 {
 		t.Fatal("invalid metadata")
@@ -457,6 +540,18 @@ func TestActiveLeafReplay(t *testing.T) {
 		elapsed := time.Since(start)
 		ws.CloseNow()
 		msgs := frame["messages"].([]any)
+		if len(msgs) != len(input.IDs) {
+			t.Fatalf("visible count %d want %d", len(msgs), len(input.IDs))
+		}
+		if input.Body != "" {
+			last := msgs[len(msgs)-1].(map[string]any)
+			if last["text"] != input.Body || last["heartbeatSummary"] != input.Summary || last["finalReply"] != true {
+				t.Fatal("incorrect body or summary")
+			}
+			if !input.Silent && frame["completion"] != r.tr.ID {
+				t.Fatal("missing completion")
+			}
+		}
 		if input.Silent {
 			if frame["silentTurn"] != r.tr.ID || frame["completion"] != nil {
 				t.Fatal("silent completion leaked")
@@ -465,9 +560,6 @@ func TestActiveLeafReplay(t *testing.T) {
 			if text == "" || strings.Contains(text, "<heartbeat>") {
 				t.Fatal("heartbeat not rendered")
 			}
-		}
-		if len(msgs) != len(input.IDs) {
-			t.Fatalf("visible count %d want %d", len(msgs), len(input.IDs))
 		}
 		for i, m := range msgs {
 			if m.(map[string]any)["id"] != input.IDs[i] {

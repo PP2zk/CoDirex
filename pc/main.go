@@ -409,6 +409,7 @@ func run(real string, args []string, addr string) error {
 	os.Unsetenv("CODIREX_PORT")
 	editPipe := os.Getenv("DIRECT_EDIT_PIPE")
 	os.Unsetenv("DIRECT_EDIT_PIPE")
+	historyLogging = true
 	disableHistory := os.Getenv("CODIREX_DESKTOP_HISTORY") == "off"
 	os.Unsetenv("CODIREX_DESKTOP_HISTORY")
 	if !slices.Contains(args, "app-server") || slices.Contains(args, "--listen") || addr == "" {

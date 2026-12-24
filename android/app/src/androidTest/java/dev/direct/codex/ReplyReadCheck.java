@@ -400,6 +400,46 @@ final class ReplyReadCheck {
     }
 
     @SuppressWarnings("unchecked")
+    // Accept a replayed final row without storing real conversation text in the fixture.
+    static void heartbeat(Instrumentation test,String encoded,boolean preview) throws Exception {
+        JSONObject reply=new JSONObject(new String(Base64.getUrlDecoder().decode(encoded),java.nio.charset.StandardCharsets.UTF_8));
+        MainActivity ui=(MainActivity)test.startActivitySync(new Intent(test.getTargetContext(),MainActivity.class)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        try {
+            FutureTask<Void> render=new FutureTask<>(()->{
+                field(ui,"pc").set(ui,new Pc("127.0.0.1:8731","fixture",new byte[]{1,2,3}));
+                Class<?> type=Class.forName(MainActivity.class.getName()+"$Chat");
+                Constructor<?> ctor=type.getDeclaredConstructor(MainActivity.class,JSONObject.class);
+                ctor.setAccessible(true);
+                Object chat=ctor.newInstance(ui,new JSONObject().put("id","chat").put("title","Heartbeat"));
+                field(ui,"current").set(ui,chat);
+                field(chat,"mode").set(chat,"idle");
+                ((List<JSONObject>)field(chat,"history").get(chat)).add(reply);
+                Method rebuild=type.getDeclaredMethod("rebuildRows");
+                rebuild.setAccessible(true);
+                rebuild.invoke(chat);
+                BaseAdapter rows=(BaseAdapter)field(chat,"rows").get(chat);
+                ((TextView)field(chat,"subtitle").get(chat)).setText("Idle");
+                rows.notifyDataSetChanged();
+                ui.root.removeAllViews();
+                ui.flex(ui.root,(LinearLayout)field(chat,"body").get(chat));
+                return null;
+            });
+            test.runOnMainSync(render);
+            render.get();
+            settle(test);
+            FutureTask<Void> verify=new FutureTask<>(()->{
+                ArrayList<View> hits=new ArrayList<>();
+                ui.root.findViewsWithText(hits,reply.getString("heartbeatSummary"),View.FIND_VIEWS_WITH_TEXT);
+                check(hits.size()==1 && hits.get(0).isShown() && ((TextView)hits.get(0)).getCurrentTextColor()==Ui.MUTED,"expected one muted summary");
+                return null;
+            });
+            test.runOnMainSync(verify);
+            verify.get();
+            if (preview) Thread.sleep(8000);
+        } finally { test.runOnMainSync(ui::finish); }
+    }
+
     static void run(Instrumentation test) throws Exception {
         MainActivity ui=(MainActivity)test.startActivitySync(new Intent(test.getTargetContext(),MainActivity.class)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));

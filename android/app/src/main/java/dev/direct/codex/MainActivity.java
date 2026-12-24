@@ -2591,6 +2591,12 @@ public final class MainActivity extends Ui {
                                 msg.optBoolean("streaming"),target,network);
                         });
                         if (msg.optBoolean("finalReply")) {
+                            String summary=msg.optString("heartbeatSummary");
+                            if (!summary.isEmpty()) {
+                                TextView caption=label(summary,14,MUTED,false);
+                                caption.setPadding(0,dp(12),0,0);
+                                fill(wrap,caption);
+                            }
                             TurnDiff.addPill(MainActivity.this,wrap,msg.optJSONObject("changes"),pc,id,msg.optString("sourceTurn"),network,16);
                             messageBar(wrap,msg,false);
                         }
@@ -3407,6 +3413,7 @@ public final class MainActivity extends Ui {
                         !prior.optString("clientId").equals(m.optString("clientId")) ||
                         prior.optLong("timeMs")!=m.optLong("timeMs") ||
                         !prior.optString("changes").equals(m.optString("changes")) ||
+                        !prior.optString("heartbeatSummary").equals(m.optString("heartbeatSummary")) ||
                         prior.optBoolean("finalReply")!=m.optBoolean("finalReply") ||
                         prior.optBoolean("streaming")!=m.optBoolean("streaming") ||
                         !prior.optString("toolStatus").equals(m.optString("toolStatus")) ||

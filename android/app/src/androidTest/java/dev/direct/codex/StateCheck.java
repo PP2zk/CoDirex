@@ -8,7 +8,7 @@ import android.os.Bundle;
 // Opt-in Android Keystore and pairing lifecycle check on a disposable emulator.
 public final class StateCheck extends Instrumentation {
     private boolean requests,preview,cache,reads,questions;
-    private String fixture,handoff,uploads;
+    private String fixture,handoff,uploads,heartbeat;
     private Bundle timing;
     @Override public void onCreate(Bundle args) {
         super.onCreate(args);
@@ -19,6 +19,7 @@ public final class StateCheck extends Instrumentation {
         fixture=args.getString("fixture");
         handoff=args.getString("handoff");
         uploads=args.getString("uploads");
+        heartbeat=args.getString("heartbeat");
         if (args.containsKey("timing")) timing=args;
         preview="yes".equals(args.getString("preview"));
         if ("yes".equals(args.getString("disposable"))) start();
@@ -28,6 +29,12 @@ public final class StateCheck extends Instrumentation {
     @Override public void onStart() {
         Bundle result=new Bundle();
         try {
+            if (heartbeat!=null) {
+                ReplyReadCheck.heartbeat(this,heartbeat,preview);
+                result.putString("checks","Heartbeat summary passed");
+                finish(Activity.RESULT_OK,result);
+                return;
+            }
             if (requests) {
                 RequestCheck.run(getTargetContext());
                 ReplyReadCheck.checkRequestRows(this);

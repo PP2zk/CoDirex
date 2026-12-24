@@ -17,6 +17,11 @@ func TestHeartbeatDelivery(t *testing.T) {
 		silent               bool
 	}{
 		{"quiet", start, end, true},
+		{"mixed quiet", start, "**Body**\r\n\r\n  " + end, true},
+		{"mixed notify", start, "Body\n\n" + strings.Replace(end, "DONT_NOTIFY", "NOTIFY", 1), false},
+		{"fenced", start, "```xml\n" + end + "\n```", false},
+		{"ordinary mixed", "", "Body\n\n" + end, false},
+		{"wrong mixed", start, "Body\n\n" + strings.Replace(end, "job", "other", 1), false},
 		{"ordinary", "", end, false},
 		{"notify", start, strings.Replace(end, "DONT_NOTIFY", "NOTIFY", 1), false},
 		{"wrong job", start, strings.Replace(end, "job", "other", 1), false},
@@ -61,5 +66,12 @@ func TestHeartbeatDelivery(t *testing.T) {
 	h, ok := parseHeartbeat("job", strings.Replace(end, "DONT_NOTIFY", "NOTIFY", 1))
 	if !ok || h.Message != "status" || h.Silent {
 		t.Fatal(h)
+	}
+	for _, decision := range []string{"NOTIFY", "DONT_NOTIFY"} {
+		body := "**Result**\n\nMore details."
+		h, ok := parseHeartbeat("job", body+"\n\n"+strings.Replace(end, "DONT_NOTIFY", decision, 1))
+		if !ok || h.Body != body || h.Message != "status" || h.Silent != (decision == "DONT_NOTIFY") {
+			t.Fatal(h)
+		}
 	}
 }

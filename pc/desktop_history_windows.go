@@ -51,7 +51,7 @@ func (h *desktopHistory) request(method, id, key string, line []byte) object {
 	h.mu.Lock()
 	snap := h.snapshots[key]
 	switch method {
-	case "thread/read", "thread/turns/list":
+	case "thread/read", "thread/resume", "thread/turns/list":
 		if len(h.pending) >= 128 {
 			clear(h.pending)
 		}
@@ -63,7 +63,7 @@ func (h *desktopHistory) request(method, id, key string, line []byte) object {
 			h.snapshots[key] = snap
 		}
 		q := historyRequest{method: method, thread: key, snapshot: snap}
-		if method == "thread/read" {
+		if method != "thread/turns/list" {
 			snap.readID = id
 			snap.readAt = time.Time{}
 		} else {
@@ -83,7 +83,13 @@ func (h *desktopHistory) request(method, id, key string, line []byte) object {
 	case "thread/rollback", "thread/revert", "thread/archive", "thread/unarchive", "thread/close", "turn/start", "thread/unsubscribe":
 		delete(h.snapshots, key)
 	case "thread/items/list":
+		start := time.Now()
+		trace := &historyTrace{}
+		if snap != nil {
+			trace.reason = "read_missing_or_expired"
+		}
 		if snap != nil && time.Since(snap.readAt) < time.Minute {
+			trace.reason = "turn_missing_or_expired"
 			var r struct{ Params struct{ TurnID string } }
 			if json.Unmarshal(line, &r) != nil {
 				break
@@ -92,10 +98,15 @@ func (h *desktopHistory) request(method, id, key string, line []byte) object {
 				if _, ok := page.turns[r.Params.TurnID]; ok && time.Since(page.at) < time.Minute {
 					th := snap.thread
 					h.mu.Unlock()
-					return desktopItems(h.home, th, page.turns, line)
+					result := tracedDesktopItems(h.home, th, page.turns, line, trace)
+					trace.record("desktop", start, result != nil)
+					return result
 				}
 			}
 		}
+		h.mu.Unlock()
+		trace.record("desktop", start, false)
+		return nil
 	}
 	h.mu.Unlock()
 	return nil
@@ -141,7 +152,7 @@ func (h *desktopHistory) reply(line []byte) {
 	if h.snapshots[q.thread] != snap {
 		return
 	}
-	if q.method == "thread/read" {
+	if q.method != "thread/turns/list" {
 		if snap.readID != id {
 			return
 		}
@@ -179,6 +190,10 @@ type desktopItemPage struct {
 }
 
 func desktopItems(home string, th thread, turns map[string]turn, line []byte) object {
+	return tracedDesktopItems(home, th, turns, line, &historyTrace{})
+}
+func tracedDesktopItems(home string, th thread, turns map[string]turn, line []byte, trace *historyTrace) object {
+	trace.reason = "request_shape"
 	var request struct{ Params json.RawMessage }
 	if json.Unmarshal(line, &request) != nil {
 		return nil
@@ -195,16 +210,36 @@ func desktopItems(home string, th thread, turns map[string]turn, line []byte) ob
 		return nil
 	}
 	if p.Cursor != nil {
+		trace.reason = "cursor"
 		var c struct{ RolloutOrdinal int64 }
 		if json.Unmarshal([]byte(*p.Cursor), &c) != nil || c.RolloutOrdinal <= 0 || *p.Cursor != p.cursor(c.RolloutOrdinal, false) {
 			return nil
 		}
 		p.anchor = c.RolloutOrdinal
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
+	// A cold SQLite lookup may outlive the old 250 ms deadline before the
+	// first row. Keep one total budget, including a single transient retry.
+	ctx, cancel := context.WithTimeout(context.WithValue(context.Background(), historyTraceKey{}, trace), time.Second)
 	defer cancel()
+	original := p
+	trace.reason = ""
 	if len(projectionRows(ctx, home, th, tr, false, &p)) == 0 || len(p.data) == 0 {
-		return nil
+		switch trace.reason {
+		case "file_changed", "sqlite", "index_lag", "turn_missing":
+			trace.retried = trace.reason
+			select {
+			case <-ctx.Done():
+				return nil
+			case <-time.After(35 * time.Millisecond):
+			}
+			p = original
+			trace.reason = ""
+			if len(projectionRows(ctx, home, th, tr, false, &p)) == 0 || len(p.data) == 0 {
+				return nil
+			}
+		default:
+			return nil
+		}
 	}
 	result := object{"data": p.data, "backwardsCursor": p.cursor(p.first, true), "nextCursor": nil}
 	if p.more {
