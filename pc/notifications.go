@@ -214,6 +214,9 @@ func (a api) pushTurn(parent context.Context, conn *websocket.Conn, token string
 		if t.ID != event.thread {
 			continue
 		}
+		if a.silentTurn(t, event.turn) {
+			return true
+		}
 		row := object{"id": t.ID, "title": t.displayTitle(), "completion": event.turn, "completedAt": event.at}
 		return wsjson.Write(ctx, conn, object{"turnCompleted": row, "serverTime": time.Now().Unix(), "notifySince": since}) == nil
 	}
@@ -231,7 +234,7 @@ func (a api) pushCompletions(parent context.Context, conn *websocket.Conn, token
 	for i, row := range rows {
 		rows[i] = object{"id": row["id"], "title": row["title"]}
 		rows[i]["status"] = row["status"]
-		for _, key := range []string{"activeFlags", "inputKeys"} {
+		for _, key := range []string{"activeFlags", "inputKeys", "silentTurn"} {
 			if v, ok := row[key]; ok {
 				rows[i][key] = v
 			}

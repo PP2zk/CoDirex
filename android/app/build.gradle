@@ -11,8 +11,8 @@ android {
         testInstrumentationRunner 'dev.direct.codex.StateCheck'
         minSdk 26
         targetSdk 36
-        versionCode 152
-        versionName '0.3.17'
+        versionCode 153
+        versionName '0.3.18'
     }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17

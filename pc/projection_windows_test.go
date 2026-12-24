@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 	"unsafe"
@@ -274,6 +275,9 @@ func TestProjectionBoundaries(t *testing.T) {
 		`{"type":"exitedReviewMode","id":"reply","review":"done"}`,
 	} {
 		exec(`UPDATE thread_items SET item_json='` + item + `' WHERE item_id='reply'`)
+		if len(projectedItems(context.Background(), home, th, tr)) != 2 {
+			t.Fatalf("mobile fallback for %s", item)
+		}
 		checkDesktopPages(t, home, th, tr)
 	}
 	exec(`UPDATE thread_items SET item_json='{"id":"reply","type":"agentMessage","text":"hi"}' WHERE item_id='reply'`)
@@ -430,6 +434,7 @@ func TestActiveLeafReplay(t *testing.T) {
 		t.Skip("No active leaf selected")
 	}
 	var input struct {
+		Silent bool
 		Home   string
 		Thread thread
 		Turn   turn
@@ -443,12 +448,24 @@ func TestActiveLeafReplay(t *testing.T) {
 	s := &service{rpc: r.b, projectionHome: input.Home}
 	for n := 0; n < 3; n++ {
 		start := time.Now()
+		if n == 0 && s.silentTurn(r.th, r.tr.ID) != input.Silent {
+			t.Fatal("unexpected cold notification decision")
+		}
 		ws := openFeed(t, s, r.th.ID)
 		ws.SetReadLimit(32 << 20)
 		frame := readFeed(t, ws)
 		elapsed := time.Since(start)
 		ws.CloseNow()
 		msgs := frame["messages"].([]any)
+		if input.Silent {
+			if frame["silentTurn"] != r.tr.ID || frame["completion"] != nil {
+				t.Fatal("silent completion leaked")
+			}
+			text, _ := msgs[len(msgs)-1].(map[string]any)["text"].(string)
+			if text == "" || strings.Contains(text, "<heartbeat>") {
+				t.Fatal("heartbeat not rendered")
+			}
+		}
 		if len(msgs) != len(input.IDs) {
 			t.Fatalf("visible count %d want %d", len(msgs), len(input.IDs))
 		}

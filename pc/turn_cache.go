@@ -14,6 +14,7 @@ type turnKey struct {
 	completed  int64
 }
 type turnContent struct {
+	silent   bool
 	activity *activityHint
 	changes  object
 	messages []object
@@ -107,7 +108,9 @@ func (s *service) turnMessages(ctx context.Context, t thread, tr turn, preview f
 	var observed []item
 	var hint activityHint
 	var saved savedChanges
-	observers := []func(item){saved.observe}
+	// Items arrive newest first, so the last observed item is the opener.
+	var automation string
+	observers := []func(item){saved.observe, func(i item) { automation = automationID(i) }}
 	b, ok := s.rpc.(*broker)
 	if tr.Status == "inProgress" {
 		observers = append(observers, hint.observe)
@@ -152,6 +155,20 @@ func (s *service) turnMessages(ctx context.Context, t thread, tr turn, preview f
 		markFinal(m, tr)
 	}
 	if err == nil && tr.Status == "completed" {
+		if automation != "" {
+			for _, msg := range m {
+				if msg["finalReply"] != true {
+					continue
+				}
+				text, _ := msg["text"].(string)
+				if h, valid := parseHeartbeat(automation, text); valid {
+					msg["text"] = h.Message
+					content.silent = h.Silent
+					s.decisions.Store(id, heartbeatState{tr.ID, automation, h.Silent})
+				}
+				break
+			}
+		}
 		s.history.put(k, content)
 	}
 	return content, err

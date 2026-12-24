@@ -3361,7 +3361,7 @@ public final class MainActivity extends Ui {
         }
 
         void merge(JSONObject reply, boolean older, boolean editChanged) {
-            if (reply.has("completion")) Alerts.observe(MainActivity.this,Alerts.key(pc),reply);
+            if (reply.has("completion") || reply.has("silentTurn")) Alerts.observe(MainActivity.this,Alerts.key(pc),reply);
             JSONArray page=reply.optJSONArray("messages");
             if (page == null) return;
             int from=list.getFirstVisiblePosition();

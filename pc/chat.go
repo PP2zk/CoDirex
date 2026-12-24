@@ -25,6 +25,7 @@ type service struct {
 	questionPipe   string
 	editor         func(context.Context, request, func() error) error
 	history        turnCache
+	decisions      sync.Map // latest verified completion decision per thread
 	activities     activityCache
 	projectionHome string
 	projects       projectCache
@@ -218,6 +219,11 @@ func (s *service) listSince(ctx context.Context, q request, since int64) (object
 		if eligible && (t.Status.Type == "idle" || t.Status.Type == "notLoaded") {
 			last, err := s.latest(ctx, t.ID)
 			if err == nil && last.Status == "completed" && last.CompletedAt > since {
+				if s.silentTurn(t, last.ID) {
+					row["silentTurn"] = last.ID
+					rows = append(rows, row)
+					continue
+				}
 				row["completion"] = last.ID
 				if !q.phoneReads && since == 0 && state.FirstUnread.Type == "threadStart" {
 					row["unreadFromStart"] = true
@@ -235,7 +241,7 @@ type item struct {
 	ExitCode                                               *int
 	Success                                                *bool
 	Error                                                  json.RawMessage
-	Path                                                   string
+	Path, Name, Kind                                       string
 	ContentItems, Output, Result                           json.RawMessage
 	Phase, Server, Namespace                               string
 	Questions                                              []asyncQuestion
@@ -611,7 +617,11 @@ func (s *service) chatSnapshot(ctx context.Context, q request, single bool, send
 	// Include the newest completed turn in each descending slice, even behind a running head.
 	for _, tr := range turns.Data {
 		if tr.Status == "completed" && tr.ID != "" && tr.CompletedAt > 0 {
-			view["completion"], view["completedAt"] = tr.ID, tr.CompletedAt
+			if s.silentTurn(t, tr.ID) {
+				view["silentTurn"] = tr.ID
+			} else {
+				view["completion"], view["completedAt"] = tr.ID, tr.CompletedAt
+			}
 			break
 		}
 	}
@@ -691,6 +701,11 @@ func (s *service) chatSnapshot(ctx context.Context, q request, single bool, send
 		part, e := s.turnMessages(ctx, t, tr, preview)
 		if e != nil {
 			return nil, e
+		}
+		if part.silent && view["completion"] == tr.ID {
+			delete(view, "completion")
+			delete(view, "completedAt")
+			view["silentTurn"] = tr.ID
 		}
 		if hint != nil && tr.ID == last.ID && view["turnId"] == last.ID && view["status"] == "active" && t.ModelProvider == "openai" && (t.CanAcceptDirectInput == nil || *t.CanAcceptDirectInput) {
 			*hint = part.activity

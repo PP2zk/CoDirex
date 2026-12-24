@@ -442,6 +442,13 @@ final class ReplyReadCheck {
         check(!Alerts.latest(ui).contains("pending/"+key) && second.optString("completion").equals(Alerts.latest(ui).getString(key,null))
             && Alerts.unreadMillis(ui,host,second,100000000L)==0,"same-second completion already seen before snapshot");
         test.runOnMainSync(()->Alerts.observe(ui,host,sample));
+        JSONObject quiet=new JSONObject().put("id","quiet").put("completion","auto").put("completedAt",100000L);
+        JSONObject stale=new JSONObject().put("id","quiet").put("silentTurn","other");
+        JSONObject silent=new JSONObject().put("id","quiet").put("silentTurn","auto");
+        test.runOnMainSync(()->{ Alerts.observe(ui,host,quiet); Alerts.observe(ui,host,stale); });
+        check(Alerts.canNotify(ui,host,quiet,100001000L),"other silent turn preserves unread");
+        test.runOnMainSync(()->Alerts.observe(ui,host,silent));
+        check(Alerts.unreadMillis(ui,host,quiet,100001000L)==0 && !Alerts.canNotify(ui,host,quiet,100001000L),"repair silent dot");
         check(Alerts.canNotify(ui,host,sample,103599999L),"catch up just before one hour");
         check(!Alerts.canNotify(ui,host,sample,103600000L),"skip catch-up at one hour");
         check(!Alerts.canNotify(ui,host,sample,128800000L)

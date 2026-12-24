@@ -107,8 +107,8 @@ public final class Alerts extends Service {
         String k=host+"/"+id;
         SharedPreferences store=latest(c);
         String prior=store.getString(k,"");
-        // Forks retain original turn IDs. Repair cached dots even during an active turn.
-        if (!prior.isEmpty() && !store.getBoolean("read/"+k,false) && startedLater(id,prior))
+        // Repair only the matching cached dot for inherited history or a silent automation.
+        if (!prior.isEmpty() && !store.getBoolean("read/"+k,false) && (startedLater(id,prior) || prior.equals(row.optString("silentTurn"))))
             store.edit().putBoolean("read/"+k,true).apply();
         if (turn.isEmpty() || at<=0) return;
         long previous=store.getLong("at/"+k,0);

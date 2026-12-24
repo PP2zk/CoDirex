@@ -348,10 +348,10 @@ func (p *desktopItemPage) appendItem(e entry, raw, ordinal string) bool {
 		if string(item["inputImages"]) == "[]" {
 			delete(item, "inputImages")
 		}
-	case "userMessage", "agentMessage", "reasoning", "contextCompaction", "fileChange", "collabAgentToolCall", "subAgentActivity", "webSearch",
-		"hookPrompt", "plan", "imageView", "sleep", "enteredReviewMode", "exitedReviewMode":
 	default:
-		return false
+		if !supportedHistoryItem(e.Item.Type) {
+			return false
+		}
 	}
 	p.data = append(p.data, row)
 	return true

@@ -74,6 +74,43 @@ func validSubAgentActivity(raw string) bool {
 	return false
 }
 
+// Both clients read the same history. The phone renders only its usual
+// display fields, just as it does for native thread/items/list responses.
+func supportedHistoryItem(kind string) bool {
+	switch kind {
+	case "userMessage", "agentMessage", "reasoning", "contextCompaction", "fileChange", "collabAgentToolCall", "subAgentActivity", "webSearch",
+		"hookPrompt", "plan", "imageView", "sleep", "enteredReviewMode", "exitedReviewMode",
+		"commandExecution", "mcpToolCall", "dynamicToolCall", "functionCallOutput", "imageGeneration":
+		return true
+	}
+	return false
+}
+
+func historyLeaf(home string, t thread) (string, string) {
+	if !uuid.MatchString(t.ID) {
+		return "", ""
+	}
+	home = strings.TrimPrefix(home, `\\?\`)
+	path := strings.TrimPrefix(t.Path, `\\?\`)
+	if !localDrive(home) || !underDir(filepath.Join(home, "sessions"), path) || !strings.HasSuffix(path, ".jsonl") {
+		return "", ""
+	}
+	stem := strings.TrimSuffix(filepath.Base(path), ".jsonl")
+	// A fresh desktop fork stores its own items under the thread ID.
+	// Later revisions use a separate leaf.
+	leaf := t.ID
+	if !strings.HasSuffix(stem, "-"+t.ID) {
+		if len(stem) < 37 || !strings.HasSuffix(stem[:len(stem)-36], t.ID+"_") {
+			return "", ""
+		}
+		leaf = stem[len(stem)-36:]
+		if !uuid.MatchString(leaf) {
+			return "", ""
+		}
+	}
+	return path, leaf
+}
+
 func projectionRows(ctx context.Context, home string, t thread, tr turn, opening bool, page *desktopItemPage) []entry {
 	if home == "" || t.HistoryMode != "paginated" ||
 		!uuid.MatchString(t.ID) || !uuid.MatchString(tr.ID) {
@@ -86,22 +123,9 @@ func projectionRows(ctx context.Context, home string, t thread, tr turn, opening
 		return nil
 	}
 	home = strings.TrimPrefix(home, `\\?\`)
-	path := strings.TrimPrefix(t.Path, `\\?\`)
-	if !localDrive(home) || !underDir(filepath.Join(home, "sessions"), path) || !strings.HasSuffix(path, ".jsonl") {
+	path, leaf := historyLeaf(home, t)
+	if leaf == "" {
 		return nil
-	}
-	stem := strings.TrimSuffix(filepath.Base(path), ".jsonl")
-	// A fresh desktop fork stores its own items under the thread ID.
-	// Later revisions use a separate leaf.
-	leaf := t.ID
-	if !strings.HasSuffix(stem, "-"+t.ID) {
-		if len(stem) < 37 || !strings.HasSuffix(stem[:len(stem)-36], t.ID+"_") {
-			return nil
-		}
-		leaf = stem[len(stem)-36:]
-		if !uuid.MatchString(leaf) {
-			return nil
-		}
 	}
 	return readSegment(ctx, home, path, t.ID, leaf, tr, opening, active, page, historyBase{}, 0)
 }
@@ -247,17 +271,11 @@ func readSegment(ctx context.Context, home, path, owner, leaf string, tr turn, o
 		if e.Item.Type == "subAgentActivity" && !validSubAgentActivity(cols[0]) {
 			return false
 		}
-		if page != nil {
-			// Desktop preserves the entire item. Mobile has a narrower decoder.
-			if !page.appendItem(e, cols[0], cols[4]) {
-				return false
-			}
-		} else {
-			switch e.Item.Type {
-			case "userMessage", "agentMessage", "reasoning", "commandExecution", "contextCompaction", "fileChange", "collabAgentToolCall", "subAgentActivity", "webSearch", "imageView", "functionCallOutput":
-			default:
-				return false
-			}
+		if !supportedHistoryItem(e.Item.Type) {
+			return false
+		}
+		if page != nil && !page.appendItem(e, cols[0], cols[4]) {
+			return false
 		}
 		rows = append(rows, e)
 		return true

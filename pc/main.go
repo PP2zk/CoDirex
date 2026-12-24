@@ -33,7 +33,7 @@ type response struct {
 // approvals and requests for user input, still go to the original desktop.
 type broker struct {
 	paging          desktopHistory
-	residency desktopResidency
+	residency       desktopResidency
 	desktopWrite    sync.Mutex
 	previewCommand  func(context.Context) *exec.Cmd
 	usageListeners  sync.Map
@@ -55,6 +55,7 @@ type broker struct {
 	pending         sync.Map
 	editReceipt     atomic.Pointer[editReceipt]
 	tail            activeTail
+	heartbeats      sync.Map // active or most recently completed automation per chat
 	streams         sync.Map
 	compactions     sync.Map // thread ID -> current compaction
 	watchers        sync.Map
@@ -158,6 +159,7 @@ func (b *broker) observe(line []byte) {
 		b.suggestions.reset(p.ThreadID)
 	}
 	b.predictions.observe(e.Method, p.ThreadID, line)
+	b.observeHeartbeat(e.Method, p.ThreadID, p.TurnID, p.Item.Type, line)
 	if e.Method == "turn/diff/updated" && p.TurnID != "" {
 		var update struct{ Params struct{ Diff *string } }
 		if json.Unmarshal(line, &update) == nil && update.Params.Diff != nil {
