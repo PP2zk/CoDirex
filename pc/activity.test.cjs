@@ -153,33 +153,61 @@ test("watched background turn shares Desktop pending, completion and failure sta
     resolve({summary:"Late",past:"Late"});
     assert.equal(JSON.parse(await race).race.past,"Read");
     assert.equal(data.get("race").heading.past,"Read");
+    const unrelated={kind:"signal-family"};
+    scope.familyBindings.set(unrelated,new Map([[key,{value:{get:()=>null}}]]));
     let i=0;
-    for(const entries of [[],[["x","pending"]],[["seed",{unknown:true}]],
-            [["seed",wrapped],["old",{...seed,id:"local:old"}]]]){
+    for(const [entries,reason] of [
+        [[], "activity-empty"],
+        [[["x",null]], "activity-empty"],
+        [[["x","pending"]], "activity-pending"],
+        [[["seed",{unknown:true}]], "activity-incompatible"],
+        [[["seed",wrapped],["old",{...seed,id:"local:old"}]], "activity-incompatible"]
+    ]){
         hint.Key="fallback"+i++;
         const original=data=new Map(entries), count=calls.length;
         const first=evaluate();await tick();
         const second=await evaluate();
-        assert.equal(second.status,"activity-cache");
+        assert.equal(second.status,reason);
         assert.equal(calls.length,count+1);
         resolve({summary:"Working",past:"Worked"});
         const reply=await first;
-        assert.equal(reply.status,"activity-cache");
+        assert.equal(reply.status,reason);
         assert.equal(JSON.parse(reply.value)[hint.Key].past,"Worked");
         assert.equal(JSON.parse(await read())[hint.Key].past,"Worked");
         assert.equal(data,original);
         assert.equal(calls.length,count+1);
     }
+    data=new Map([["seed",wrapped]]);
+    const other={...family};
+    scope.familyBindings.set(other,scope.familyBindings.get(family));
+    assert.equal((await evaluate()).status,"activity-ambiguous");
+    scope.familyBindings.delete(other);
+    const write=signal.set;
+    for(const [failAt,status] of [[1,"activity-reserve-failed"],[2,"activity-write-failed"],[0,"ready"]]){
+        data=new Map([["seed",wrapped]]);
+        hint.Key="write"+failAt;
+        let writes=0;
+        signal.set=v=>{if(++writes===failAt) throw Error("write failed");write(v)};
+        const attempt=evaluate();await tick();
+        resolve({summary:"Working",past:"Worked"});
+        const reply=await attempt;
+        assert.equal(reply.status,status);
+        assert.equal(JSON.parse(reply.value)[hint.Key].past,"Worked");
+        if(!failAt) assert.equal(data.get(hint.Key).heading.past,"Worked");
+    }
+    signal.set=write;
     const count=calls.length;
     // Offscreen turns can lose both the native projection and cache family.
     scope.familyBindings.clear();
     delete modules.FkWE;
     delete modules.NQNw;
     hint.Key="c";
-    const pending=read();await tick();
+    const pending=evaluate();await tick();
     assert.equal(calls.length,count+1);
     resolve({summary:"Checking",past:"Checked"});
-    const response=JSON.parse(await pending);
+    const offscreen=await pending;
+    assert.equal(offscreen.status,"activity-empty");
+    const response=JSON.parse(offscreen.value);
     assert.equal(response.c.past,"Checked");
     assert.equal(JSON.parse(await read()).c.past,"Checked");
     assert.equal(calls.length,count+1);

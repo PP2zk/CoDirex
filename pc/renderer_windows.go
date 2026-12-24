@@ -52,6 +52,7 @@ type rendererHealth struct {
 type rendererState struct {
 	build, status string
 	warned        bool
+	cacheWarning  bool
 	since         time.Time
 }
 
@@ -69,14 +70,17 @@ func (s *rendererState) update(now time.Time, build, status string) (changed, wa
 	switch status {
 	case "ready":
 		s.warned = false
+		s.cacheWarning = false
 		return
-	case "picker-pending", "evaluation", "service":
+	case "picker-pending", "evaluation", "service",
+		"activity-empty", "activity-pending", "activity-ambiguous", "activity-read":
 		return
 	case "entry", "import", "runtime", "exception", "picker-missing":
 		if now.Sub(s.since) < 30*time.Second {
 			return
 		}
 	}
+	s.cacheWarning = status == "activity-incompatible" || status == "activity-reserve-failed" || status == "activity-write-failed"
 	if !s.warned {
 		s.warned = true
 		warn = true
@@ -94,7 +98,8 @@ func (h *rendererHealth) observe(feature, build, status string) {
 	switch status {
 	case "ready", "picker-pending", "evaluation", "service", "entry", "import", "runtime", "exception",
 		"picker-cache", "picker-missing", "picker-api", "picker-labels", "audio-module", "audio-export", "permission-api",
-		"relay-unavailable", "activity-service", "activity-cache", "activity-api", "prediction-api", "composer-api", "title-api":
+		"relay-unavailable", "activity-service", "activity-empty", "activity-pending", "activity-ambiguous", "activity-read",
+		"activity-incompatible", "activity-reserve-failed", "activity-write-failed", "activity-api", "prediction-api", "composer-api", "title-api":
 	default:
 		status = "exception"
 	}
@@ -105,10 +110,10 @@ func (h *rendererHealth) observe(feature, build, status string) {
 	}
 	s := h.states[feature]
 	now := time.Now()
-	wasActive := s.warned
+	wasActive, wasCache := s.warned, s.cacheWarning
 	changed, warn := s.update(now, build, status)
 	h.states[feature] = s
-	if wasActive != s.warned || (s.warned && h.tray == nil) {
+	if wasActive != s.warned || wasCache != s.cacheWarning || (s.warned && h.tray == nil) {
 		h.syncTray()
 	}
 	if !changed && !warn {
@@ -142,7 +147,7 @@ func (h *rendererHealth) syncTray() {
 	var active []string
 	for name, state := range h.states {
 		if state.warned {
-			if state.status == "activity-cache" {
+			if state.cacheWarning {
 				name = "Desktop activity title sync"
 			}
 			active = append(active, name)

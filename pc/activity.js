@@ -27,27 +27,34 @@ function desktopActivities([id, turn, previous, mode, hint], runtime, report) {
     // Require a positive native example in one unambiguous signal family.
     // Empty maps and reservations carry no information about the writer.
     function identify(scope) {
-        let family, format;
+        let family, format, pending = false, incompatible = false;
         for (const [kind, bindings] of scope.familyBindings) {
             if (kind.kind !== "signal-family") continue;
-            let found, invalid = false;
+            let found, invalid = false, unknown = false;
             for (const [k, binding] of bindings) {
                 if (typeof k !== "string" || !/^local\0[0-9a-f-]{36}\0[0-9a-f-]{36}$/i.test(k)) continue;
                 const map = binding.value.get();
                 if (!(map instanceof Map)) { invalid = true; continue; }
                 for (const [name, v] of map) {
+                    if (v === "pending") pending = true;
                     const shape = schema(name,v);
                     if (!shape) continue;
-                    if (shape === "unknown" || (found && found !== shape)) invalid = true;
+                    if (shape === "unknown" || (found && found !== shape)) invalid = unknown = true;
                     else found = shape;
                 }
             }
-            if (!found) continue;
-            if (invalid || family) return {};
+            if (!found) {
+                // Other families can use the same turn key for unrelated non-map data.
+                incompatible ||= unknown;
+                continue;
+            }
+            if (invalid) return {reason:"activity-incompatible"};
+            if (family) return {reason:"activity-ambiguous"};
             family = kind;
             format = found;
         }
-        return {family, format};
+        if (family) return {family, format};
+        return {reason:incompatible ? "activity-incompatible" : pending ? "activity-pending" : "activity-empty"};
     }
     function readFamily(scope, cached) {
         if (!(scope?.familyBindings instanceof Map)) return;
@@ -165,17 +172,17 @@ function desktopActivities([id, turn, previous, mode, hint], runtime, report) {
             let signal, format, saved = new Map();
             try {
                 const match = identify(scope);
-                if (match.family) {
+                if (!match.family) report(match.reason);
+                else {
                     const target = match.family.resolve(scope,new Map([[scope.token.id,scope]]),cacheKey);
                     const map = target.get();
                     if (compatible(map,match.format)) {
                         signal = target;
                         format = match.format;
                         saved = map;
-                    }
+                    } else report("activity-incompatible");
                 }
-            } catch { /* Keep the phone path available when the desktop cache changes. */ }
-            report(signal ? "ready" : "activity-cache");
+            } catch { report("activity-read"); }
             // Keep reservations across native cache eviction, scoped to this
             // renderer and account. Only share a signal when Desktop owns it.
             const slot = Symbol.for("codirex.activity.requests");
@@ -204,7 +211,7 @@ function desktopActivities([id, turn, previous, mode, hint], runtime, report) {
             const context = hint.Context.trim().slice(-320), tools = [hint.Tool];
             if (signal) {
                 try { signal.set(new Map(saved).set(key,"pending")); }
-                catch { signal = null; report("activity-cache"); }
+                catch { signal = null; report("activity-reserve-failed"); }
             }
             let caption = null;
             try {
@@ -214,19 +221,22 @@ function desktopActivities([id, turn, previous, mode, hint], runtime, report) {
             } catch { if (signal) report("service"); } finally {
                 requests.set(key,caption);
                 if (signal) {
+                    let writing = false;
                     try {
                         const latest = signal.get();
                         if (latest.get(key) === "pending") {
                             const next = new Map(latest);
                             if (!compatible(latest,format)) {
                                 next.delete(key);
-                                report("activity-cache");
+                                report("activity-incompatible");
                             } else {
                                 next.set(key,format === "structured" ? {context,tools,heading:caption} : caption);
                             }
+                            writing = true;
                             signal.set(next);
+                            if (caption && next.has(key)) report("ready");
                         }
-                    } catch { report("activity-cache"); }
+                    } catch { report(writing ? "activity-write-failed" : "activity-read"); }
                 }
             }
             if (!caption) return snapshot();

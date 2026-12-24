@@ -115,6 +115,48 @@ func TestProjectionBoundaries(t *testing.T) {
 	if len(rows) != 2 || rows[0].Item.ID != "reply" || rows[0].CompletedAtMs != 4 || rows[1].Item.message()["photos"] == nil {
 		t.Fatal(rows)
 	}
+	t.Run("exact message and file authorization", func(t *testing.T) {
+		ctx := context.Background()
+		q := request{ID: th.ID, TurnID: id, ItemID: "reply", Action: "copy"}
+		f := replyFixture{chat: th, msg: entry{TurnID: id, Item: item{ID: "reply", Type: "agentMessage", Text: "native"}}}
+		svc := service{rpc: f, projectionHome: home}
+		copyText := func(want string) {
+			t.Helper()
+			m, err := svc.message(ctx, q)
+			if err != nil || m["text"] != want {
+				t.Fatal(m, err)
+			}
+		}
+		copyText("hi")
+		path := filepath.Join(home, "note.md")
+		if err := os.WriteFile(path, []byte("example"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		ref := filepath.ToSlash(path) + ":59"
+		if w := f.open(home, ref); w.Code != 403 {
+			t.Fatal("unmentioned path", w.Code)
+		}
+		setReply := func(text string) {
+			data, _ := json.Marshal(object{"id": "reply", "type": "agentMessage", "text": text})
+			exec(fmt.Sprintf("UPDATE thread_items SET item_json=CAST(X'%x' AS TEXT) WHERE item_id='reply'", data))
+		}
+		setReply("[doc](" + ref + ")")
+		if w := f.open(home, ref); w.Code != 200 || w.Body.String() != "example" {
+			t.Fatal("verified link", w.Code)
+		}
+		f.msg.Item.ID = "wrong"
+		if w := f.open(home, ref); w.Code != 403 {
+			t.Fatal("wrong item", w.Code)
+		}
+		exec("UPDATE thread_history_projection_state SET items_revision_byte_offset=0")
+		copyText("native")
+		exec(fmt.Sprintf("UPDATE thread_history_projection_state SET items_revision_byte_offset=%d", len(raw)))
+		exec("UPDATE thread_turns SET root_turn_id='other'")
+		copyText("native")
+		exec("UPDATE thread_turns SET root_turn_id=turn_id")
+		setReply("hi")
+		copyText("hi")
+	})
 	checkDesktopPages(t, home, th, tr)
 	t.Run("temporary index lag and fallback diagnostics", func(t *testing.T) {
 		root := t.TempDir()
@@ -237,8 +279,23 @@ func TestProjectionBoundaries(t *testing.T) {
 		}
 		header(29, len(raw), fixtureThread)
 		check(true)
+		// A revision of the same thread can use its verified prefix, but
+		// the same turn beyond a rollback boundary must use Desktop.
+		revision := branch
+		revision.ID = fixtureThread
+		revision.Path = filepath.Join(dir, "rollout-example-"+fixtureThread+"_"+child+".jsonl")
+		for _, cut := range []int{29, 28} {
+			body := []byte(fmt.Sprintf(`{"type":"session_meta","payload":{"id":"%s","history_mode":"paginated","history_base":{"thread_id":"%s","end_ordinal_exclusive":%d,"end_byte_offset":%d}}}`+"\n", fixtureThread, parent, cut, len(raw)))
+			write(revision.Path, body)
+			exec(fmt.Sprintf("UPDATE thread_history_projection_state SET items_revision_byte_offset=%d,next_rollout_byte_offset=%d WHERE thread_id='%s'", len(body), len(body), child))
+			matches := projectionRows(context.Background(), home, revision, turn{ID: id}, projectionTarget{itemID: "reply"}, nil)
+			if (len(matches) == 1) != (cut == 29) {
+				t.Fatalf("revision boundary %d: %d matches", cut, len(matches))
+			}
+		}
+		header(29, len(raw), fixtureThread)
 		checkDesktopPages(t, home, branch, tr)
-		if projectedItems(context.Background(), home, branch, tr) != nil || projectedOpening(context.Background(), home, branch, id) != nil {
+		if projectionRows(context.Background(), home, branch, turn{ID: id}, projectionTarget{itemID: "reply"}, nil) != nil || projectedItems(context.Background(), home, branch, tr) != nil || projectedOpening(context.Background(), home, branch, id) != nil {
 			t.Fatal("non-desktop path crossed fork")
 		}
 		exec("UPDATE thread_items SET updated_at_ordinal=29 WHERE item_id='ask'")

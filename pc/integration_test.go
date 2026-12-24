@@ -544,7 +544,7 @@ wire_api = "responses"
 		}
 		var nativeInput any = []object{{"type": "text", "text": q.Text, "text_elements": []any{}}}
 		if q.receipt.plan != nil {
-			e, _, err := s.original(ctx, q)
+			e, _, err := s.original(ctx, q, thread{})
 			if err != nil {
 				return err
 			}

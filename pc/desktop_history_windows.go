@@ -223,7 +223,7 @@ func tracedDesktopItems(home string, th thread, turns map[string]turn, line []by
 	defer cancel()
 	original := p
 	trace.reason = ""
-	if len(projectionRows(ctx, home, th, tr, false, &p)) == 0 || len(p.data) == 0 {
+	if len(projectionRows(ctx, home, th, tr, projectionTarget{}, &p)) == 0 || len(p.data) == 0 {
 		switch trace.reason {
 		case "file_changed", "sqlite", "index_lag", "turn_missing":
 			trace.retried = trace.reason
@@ -234,7 +234,7 @@ func tracedDesktopItems(home string, th thread, turns map[string]turn, line []by
 			}
 			p = original
 			trace.reason = ""
-			if len(projectionRows(ctx, home, th, tr, false, &p)) == 0 || len(p.data) == 0 {
+			if len(projectionRows(ctx, home, th, tr, projectionTarget{}, &p)) == 0 || len(p.data) == 0 {
 				return nil
 			}
 		default:

@@ -51,13 +51,13 @@ type rolloutHeader struct {
 }
 
 func projectedItems(ctx context.Context, home string, t thread, tr turn) []entry {
-	return projectionRows(ctx, home, t, tr, false, nil)
+	return projectionRows(ctx, home, t, tr, projectionTarget{}, nil)
 }
 
 // Select only the opening row, including for a turn earlier in this leaf.
 // The caller still checks the live head and the desktop validates the target.
 func projectedOpening(ctx context.Context, home string, t thread, id string) []entry {
-	return projectionRows(ctx, home, t, turn{ID: id}, true, nil)
+	return projectionRows(ctx, home, t, turn{ID: id}, projectionTarget{opening: true}, nil)
 }
 
 // A subagent lifecycle event is a standalone item, not a tool call. Keep
@@ -111,15 +111,23 @@ func historyLeaf(home string, t thread) (string, string) {
 	return path, leaf
 }
 
-func projectionRows(ctx context.Context, home string, t thread, tr turn, opening bool, page *desktopItemPage) []entry {
+// A zero target reads a turn or desktop page. Single-message reads use
+// persisted completed turns and never infer membership from the visible tail.
+type projectionTarget struct {
+	opening bool
+	itemID  string
+}
+
+func projectionRows(ctx context.Context, home string, t thread, tr turn, target projectionTarget, page *desktopItemPage) []entry {
 	if home == "" || t.HistoryMode != "paginated" ||
 		!uuid.MatchString(t.ID) || !uuid.MatchString(tr.ID) {
 		return historyMiss(ctx, "metadata")
 	}
 	// Only the mobile reader can join an open root turn to broker events.
-	active := !opening && page == nil && tr.Status == "inProgress" && tr.CompletedAt == 0 && t.Status.Type == "active"
+	whole := !target.opening && target.itemID == ""
+	active := whole && page == nil && tr.Status == "inProgress" && tr.CompletedAt == 0 && t.Status.Type == "active"
 	finished := (tr.Status == "completed" || tr.Status == "interrupted") && tr.CompletedAt > 0
-	if !opening && (tr.RootTurnID != tr.ID || (!active && !finished)) {
+	if whole && (tr.RootTurnID != tr.ID || (!active && !finished)) {
 		return historyMiss(ctx, "turn_state_or_split")
 	}
 	home = strings.TrimPrefix(home, `\\?\`)
@@ -127,7 +135,7 @@ func projectionRows(ctx context.Context, home string, t thread, tr turn, opening
 	if leaf == "" {
 		return historyMiss(ctx, "leaf_path")
 	}
-	return readSegment(ctx, home, path, t.ID, leaf, tr, opening, active, page, historyBase{}, 0)
+	return readSegment(ctx, home, path, t.ID, leaf, tr, target, active, page, historyBase{}, 0)
 }
 
 // Follow only a verified header reference. UUIDv7 dates narrow lookup to one
@@ -169,7 +177,7 @@ func basePath(home string, meta rolloutHeader) (string, string) {
 	return path, owner
 }
 
-func readSegment(ctx context.Context, home, path, owner, leaf string, tr turn, opening, active bool, page *desktopItemPage, limit historyBase, depth int) []entry {
+func readSegment(ctx context.Context, home, path, owner, leaf string, tr turn, target projectionTarget, active bool, page *desktopItemPage, limit historyBase, depth int) []entry {
 	if ctx.Err() != nil {
 		return historyMiss(ctx, "deadline")
 	}
@@ -194,10 +202,14 @@ func readSegment(ctx context.Context, home, path, owner, leaf string, tr turn, o
 			return historyMiss(ctx, "base_boundary")
 		}
 	}
-	// Only validated UUIDs, fixed enum literals and integers enter the queries.
+	// Only validated UUIDs, hex bytes, fixed enum literals and integers enter the queries.
 	predicate := "t.status IN ('completed','interrupted') AND t.completed_at>0 AND t.first_user_item_id=i.item_id AND NOT EXISTS (SELECT 1 FROM thread_items prev WHERE prev.thread_id=i.thread_id AND prev.turn_id=i.turn_id AND prev.rollout_ordinal<=i.rollout_ordinal AND prev.item_id<>i.item_id)"
 	order := "ASC LIMIT 1"
-	if !opening {
+	if target.itemID != "" {
+		// Encode arbitrary item IDs as bytes, never interpolate phone text.
+		predicate = fmt.Sprintf("t.status IN ('completed','interrupted') AND t.completed_at>0 AND i.item_id=CAST(X'%x' AS TEXT) AND i.updated_at_ordinal<=t.rollout_end_ordinal AND i.rollout_ordinal<=t.rollout_end_ordinal", target.itemID)
+		order = "ASC LIMIT 2"
+	} else if !target.opening {
 		predicate = fmt.Sprintf("t.status='%s' AND t.completed_at=%d", tr.Status, tr.CompletedAt)
 		order = "DESC"
 	}
@@ -293,12 +305,12 @@ func readSegment(ctx context.Context, home, path, owner, leaf string, tr turn, o
 		rows = append(rows, e)
 		return true
 	})
-	// Only completed desktop pages can traverse a base. Never join split
-	// turns, retry failed decodes or bypass native authorization on mobile.
-	if ok && len(rows) == 0 && page != nil && depth < 8 && ctx.Err() == nil {
+	// Exact lookups may follow verified revisions of this same thread.
+	// Only desktop pages can cross a fork. Never join split turns.
+	if ok && len(rows) == 0 && (page != nil || target.itemID != "") && depth < 8 && ctx.Err() == nil {
 		b := meta.Payload.Base
-		if next, parent := basePath(home, meta); next != "" && canFollowBase(home, leaf, tr.ID, b.Floor, limit.Floor, before.Size()) {
-			rows = readSegment(ctx, home, next, parent, b.ID, tr, false, false, page, b, depth+1)
+		if next, parent := basePath(home, meta); next != "" && (page != nil || parent == owner) && canFollowBase(home, leaf, tr.ID, b.Floor, limit.Floor, before.Size()) {
+			rows = readSegment(ctx, home, next, parent, b.ID, tr, target, false, page, b, depth+1)
 		}
 	}
 	if ctx.Err() != nil {
@@ -319,9 +331,9 @@ func readSegment(ctx context.Context, home, path, owner, leaf string, tr turn, o
 			q := fmt.Sprintf(`SELECT CASE WHEN p.next_rollout_byte_offset<>%[1]d OR p.items_revision_byte_offset<>%[1]d THEN 'index_lag'
  WHEN t.turn_id IS NULL THEN 'turn_missing'
  WHEN t.root_turn_id<>t.turn_id THEN 'split_turn'
- WHEN coalesce(t.completed_at,0)<>%[2]d THEN 'turn_changed'
+ WHEN %[5]t AND coalesce(t.completed_at,0)<>%[2]d THEN 'turn_changed'
  ELSE 'index_or_turn_mismatch' END FROM thread_history_projection_state p
- LEFT JOIN thread_turns t ON t.thread_id=p.thread_id AND t.turn_id='%[3]s' WHERE p.thread_id='%[4]s'`, before.Size(), tr.CompletedAt, tr.ID, leaf)
+ LEFT JOIN thread_turns t ON t.thread_id=p.thread_id AND t.turn_id='%[3]s' WHERE p.thread_id='%[4]s'`, before.Size(), tr.CompletedAt, tr.ID, leaf, target.itemID == "")
 			readProjection(filepath.Join(home, "thread_history_1.sqlite"), q, func(cols []string) bool { reason = cols[0]; return true })
 		}
 		return historyMiss(ctx, reason)

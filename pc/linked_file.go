@@ -113,7 +113,7 @@ func (s *service) resolveReply(ctx context.Context, q request, ref string, t thr
 	if path == "" || (!abs && !filepath.IsLocal(path)) {
 		return "", "", fs.ErrPermission
 	}
-	e, _, err := s.original(ctx, q)
+	e, _, err := s.original(ctx, q, t)
 	if err != nil {
 		return "", "", err
 	}
@@ -288,20 +288,13 @@ func (a api) serveFile(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
 	defer cancel()
 	q := request{ID: v.Get("thread"), ItemID: v.Get("item"), TurnID: v.Get("turn")}
-	var page threadPage
-	params := recentThreadParams(1)
-	params["includedThreadIds"] = []string{q.ID}
-	err = a.call(ctx, "thread/list", params, &page)
+	t, err := a.listedThread(ctx, q.ID)
 	if err != nil {
 		fileError(w, err)
 		return
 	}
-	if len(page.Data) != 1 || page.Data[0].ID != q.ID {
-		fileError(w, fs.ErrPermission)
-		return
-	}
-	projectID := page.Data[0].ProjectID
-	path, base, err := a.resolveReply(ctx, q, v.Get("path"), page.Data[0])
+	projectID := t.ProjectID
+	path, base, err := a.resolveReply(ctx, q, v.Get("path"), t)
 	if err != nil {
 		fileError(w, err)
 		return

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"slices"
 	"strings"
 	"time"
@@ -91,10 +92,46 @@ func (e entry) editable() bool {
 	return ok
 }
 
+func (s *service) listedThread(ctx context.Context, id string) (thread, error) {
+	var page threadPage
+	params := recentThreadParams(1)
+	params["includedThreadIds"] = []string{id}
+	if err := s.call(ctx, "thread/list", params, &page); err != nil {
+		return thread{}, err
+	}
+	if len(page.Data) != 1 || page.Data[0].ID != id {
+		return thread{}, fs.ErrPermission
+	}
+	return page.Data[0], nil
+}
+
 // Fetch the persisted item, never use the clipped preview as an edit source.
-func (s *service) original(ctx context.Context, q request) (entry, object, error) {
+func (s *service) original(ctx context.Context, q request, t thread) (entry, object, error) {
 	if !uuid.MatchString(q.ID) || q.TurnID == "" || q.ItemID == "" {
 		return entry{}, nil, changed
+	}
+	if s.projectionHome != "" && t.ID == q.ID && len(q.ItemID) <= 1024 {
+		start := time.Now()
+		trace := &historyTrace{}
+		probe := context.WithValue(ctx, historyTraceKey{}, trace)
+		read := func() []entry {
+			return projectionRows(probe, s.projectionHome, t, turn{ID: q.TurnID}, projectionTarget{itemID: q.ItemID}, nil)
+		}
+		rows := read()
+		if trace.reason == "index_lag" || trace.reason == "file_changed" {
+			select {
+			case <-ctx.Done():
+				return entry{}, nil, ctx.Err()
+			case <-time.After(35 * time.Millisecond):
+				trace.retried, trace.reason = trace.reason, ""
+				rows = read()
+			}
+		}
+		hit := len(rows) == 1 && rows[0].Item.ID == q.ItemID && (rows[0].Item.Type == "agentMessage" || rows[0].Item.Type == "userMessage")
+		trace.record("message", start, hit)
+		if hit {
+			return rows[0].originalMessage(q)
+		}
 	}
 	var page struct{ Data []entry }
 	err := s.call(ctx, "thread/items/read", object{"threadId": q.ID, "turnId": q.TurnID, "itemIds": []string{q.ItemID}, "deferImages": true}, &page)
@@ -133,7 +170,12 @@ func (s *service) message(ctx context.Context, q request) (object, error) {
 			return m, err
 		}
 	}
-	_, m, err := s.original(ctx, q)
+	var t thread
+	if q.Action == "copy" && s.projectionHome != "" && uuid.MatchString(q.ID) {
+		// Archived or unlisted messages still use the native read.
+		t, _ = s.listedThread(ctx, q.ID)
+	}
+	_, m, err := s.original(ctx, q, t)
 	return m, err
 }
 

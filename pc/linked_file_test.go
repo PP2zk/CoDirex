@@ -221,3 +221,84 @@ func TestAndroidFileReader(t *testing.T) {
 		t.Fatal(log)
 	}
 }
+
+// Opt-in, read-only comparison through the paired handler and a local CLI.
+// The fixture selects an existing absolute link. Never send a turn.
+type measuredReads struct {
+	*broker
+	native int
+}
+
+func (m *measuredReads) call(ctx context.Context, method string, params object, out any) error {
+	if method == "thread/items/read" {
+		m.native++
+	}
+	return m.broker.call(ctx, method, params, out)
+}
+
+func TestIndexedFileReplay(t *testing.T) {
+	raw := os.Getenv("CODIREX_FILE_REPLAY")
+	if raw == "" {
+		t.Skip("no recorded link selected")
+	}
+	var f struct{ CLI, Home, Thread, Turn, Item, Ref string }
+	if json.Unmarshal([]byte(raw), &f) != nil || !localDrive(fileRef(f.Ref)) {
+		t.Fatal("invalid fixture")
+	}
+	want, err := os.ReadFile(fileRef(f.Ref))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 55*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, f.CLI, "app-server")
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		in.Close()
+		if err := cmd.Wait(); err != nil {
+			t.Error(err)
+		}
+	}()
+	b := newBroker(in)
+	go lines(out, func(line []byte) error { b.consume(line); return nil })
+	if err = b.call(ctx, "initialize", object{"clientInfo": object{"name": "direct_test", "version": "0.1"}, "capabilities": object{"experimentalApi": true}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	m := &measuredReads{broker: b}
+	hash := sha256.Sum256([]byte("phone"))
+	a := api{&service{rpc: m}, &pairing{identity: identity{Devices: []device{{Digest: hash[:]}}}}}
+	q := url.Values{"thread": {f.Thread}, "turn": {f.Turn}, "item": {f.Item}, "path": {f.Ref}}
+	var tag string
+	for _, home := range []string{"", f.Home} {
+		a.projectionHome = home
+		for _, method := range []string{"HEAD", "GET"} {
+			req := httptest.NewRequest(method, "/file?"+q.Encode(), nil).WithContext(ctx)
+			req.Header.Set("Authorization", "Bearer phone")
+			if method == "GET" {
+				req.Header.Set("If-Match", tag)
+			}
+			w := httptest.NewRecorder()
+			m.native = 0
+			start := time.Now()
+			a.ServeHTTP(w, req)
+			t.Logf("indexed=%t %s status=%d elapsed=%s native=%d bytes=%d", home != "", method, w.Code, time.Since(start), m.native, w.Body.Len())
+			if w.Code != 200 || (home == "" && m.native != 1) || (home != "" && m.native != 0) || w.Header().Get("Content-Length") != fmt.Sprint(len(want)) || w.Header().Get("ETag") == "" || (tag != "" && tag != w.Header().Get("ETag")) {
+				t.Fatal("unexpected response or route")
+			}
+			tag = w.Header().Get("ETag")
+			if method == "GET" && w.Body.String() != string(want) || method == "HEAD" && w.Body.Len() != 0 {
+				t.Fatal("body mismatch")
+			}
+		}
+	}
+}
