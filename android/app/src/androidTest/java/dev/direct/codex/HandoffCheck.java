@@ -66,6 +66,81 @@ final class HandoffCheck {
             return false;
         },"reset confirmation");
     }
+    // Run with checks/send.go. Exercise rejection, uncertainty, early echo
+    // and an idle snapshot that stays stale until a read-only refresh.
+    static void send(Instrumentation test,String fixture) throws Exception {
+        Context app=test.getTargetContext();
+        Vault vault=new Vault(app);
+        if (!"ranchu".equals(android.os.Build.HARDWARE) || vault.load()!=null)
+            throw new AssertionError("Use an empty emulator");
+        String[] parts=fixture.split(":",2);
+        Pc pc=new Pc("10.0.2.2:"+parts[0],"fixture",Base64.getDecoder().decode(parts[1]));
+        vault.save(pc);
+        MainActivity ui=(MainActivity)test.startActivitySync(new Intent(app,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        try {
+            for (String label:new String[]{"rejected","uncertain","early","delayed"}) {
+                String id=switch(label) {
+                    case "early" -> "11111111-1111-4111-8111-111111111111";
+                    case "delayed" -> "22222222-2222-4222-8222-222222222222";
+                    case "rejected" -> "33333333-3333-4333-8333-333333333333";
+                    default -> "44444444-4444-4444-8444-444444444444";
+                };
+                test.runOnMainSync(()->ui.route(new Intent().putExtra("computer",Alerts.key(pc)).putExtra("thread",id)));
+                await(test,()->find(ui.root,label)!=null && find(ui.root,"Idle")!=null,"initial "+label);
+                await(test,()->find(ui.root,"older 23")!=null,"initial bottom");
+                await(test,()->"Old suggestion".contentEquals(draft(ui.root).getHint()),"initial prediction");
+                test.runOnMainSync(()->{
+                    View row=find(ui.root,"older 23");
+                    while (!(row instanceof ListView)) row=(View)row.getParent();
+                    ((ListView)row).smoothScrollToPositionFromTop(1,0,300);
+                });
+                await(test,()->find(ui.root,"older 0")!=null && find(ui.root,"older 23")==null,"reading history");
+                Thread.sleep(400);
+                String text="send "+label;
+                test.runOnMainSync(()->{
+                    draft(ui.root).setText(text);
+                    action(ui.root,"Send message").performClick();
+                });
+                if (label.equals("rejected") || label.equals("uncertain")) {
+                    await(test,()->{
+                        for (View root:android.view.inspector.WindowInspector.getGlobalWindowViews()) {
+                            if (find(root,"Check this chat")==null) continue;
+                            root.findViewById(android.R.id.button1).performClick();
+                            return true;
+                        }
+                        return false;
+                    },"send error");
+                    await(test,()->action(ui.root,"Send message").isEnabled(),"reconnected");
+                    test.runOnMainSync(()->{
+                        if (!text.contentEquals(draft(ui.root).getText())) throw new AssertionError("lost draft");
+                        draft(ui.root).setText("");
+                    });
+                    String hint=label.equals("rejected")?"Old suggestion":"Message Codex";
+                    await(test,()->hint.contentEquals(draft(ui.root).getHint()),label+" hint");
+                    continue;
+                }
+                if (label.equals("delayed")) {
+                    await(test,()->find(ui.root,"Pending")!=null && find(ui.root,text)!=null,"local bubble");
+                    test.runOnMainSync(()->{
+                        if (!"Message Codex".contentEquals(draft(ui.root).getHint()))
+                            throw new AssertionError("suggestion visible on acknowledgement");
+                    });
+                    await(test,()->find(ui.root,"stale snapshot")!=null,"stale prediction delivery");
+                    test.runOnMainSync(()->{
+                        if (!"Message Codex".contentEquals(draft(ui.root).getHint()))
+                            throw new AssertionError("previous suggestion visible after send");
+                    });
+                }
+                await(test,()->find(ui.root,"Working")!=null && find(ui.root,text)!=null &&
+                    draft(ui.root).length()==0 && find(ui.root,"Pending")==null,"confirmed "+label);
+                Thread.sleep(2300);
+                await(test,()->find(ui.root,label)!=null && "Next suggestion".contentEquals(draft(ui.root).getHint()),"next suggestion "+label);
+            }
+        } finally {
+            test.runOnMainSync(ui::finish);
+            vault.forget(pc);
+        }
+    }
     static void run(Instrumentation test,String fixture) throws Exception {
         Context app=test.getTargetContext();
         if (!"ranchu".equals(android.os.Build.HARDWARE)) throw new AssertionError("Emulator only");

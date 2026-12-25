@@ -31,6 +31,7 @@ public final class MainActivity extends Ui {
     private final ExecutorService network = Executors.newFixedThreadPool(3);
     private static final class Workspace {
         final Map<String,String> drafts=new HashMap<>();
+        final Map<String,String> sentFromHead=new HashMap<>();
         final Map<String,String> providers=new HashMap<>();
         final Map<String,ModelPicker.Choice> settings=new HashMap<>();
         final Map<String,LinkedHashMap<String,PendingMessage>> pendingMessages=new HashMap<>();
@@ -1739,21 +1740,30 @@ public final class MainActivity extends Ui {
         final Markdown markdown=new Markdown(MainActivity.this);
         final View jump=icon("latest","Jump to latest",TEXT,this::jumpToLatest);
         boolean following=true, scrolling;
-        int alignmentPasses;
+        int alignmentPasses, scrollVersion;
         final FollowUps followUps = new FollowUps(this);
         final LinkedHashMap<String,PendingMessage> pendingMessages;
 
         void messageAccepted(String client,String expected,String text,List<Attachment> attached) {
             sending=false;
             showPendingMessage(client,expected,text,attached);
-            if (expected.isEmpty()) {
-                submitted();
-                return;
-            }
             buttons();
             if (current!=this) return;
             if (!subscribed() || !online) later(150);
             else historyStep();
+            if (expected.isEmpty()) checkSendEcho(client,actionVersion,0);
+        }
+
+        // Leave time for the desktop's 1.5s settle update. Retry only reads,
+        // and only while this send still lacks an echo on an idle page.
+        void checkSendEcho(String client,int version,int attempt) {
+            if (attempt>=3 || !pendingMessages.containsKey(client) || !isIdle()) return;
+            main.postDelayed(()->{
+                if (current!=this || !foreground || version!=actionVersion || legacy ||
+                        !pendingMessages.containsKey(client) || !isIdle()) return;
+                if (!sending && !loading && !selectingMessage()) refresh();
+                checkSendEcho(client,version,attempt+1);
+            },2000L << attempt);
         }
 
         void showPendingMessage(String client,String expected,String text,List<Attachment> attached) {
@@ -2396,7 +2406,8 @@ public final class MainActivity extends Ui {
 
         boolean canSuggest() {
             return online && isIdle() && !sending && !reading && editor==null && directInput
-                    && !head.isEmpty() && files.isEmpty() && !suggestion.isEmpty();
+                    && !head.isEmpty() && !head.equals(workspace.sentFromHead.get(id))
+                    && files.isEmpty() && !suggestion.isEmpty();
         }
         final TextView heading, subtitle;
         TextView steer, queue, hint;
@@ -2642,6 +2653,7 @@ public final class MainActivity extends Ui {
             });
             list.setOnScrollListener(new AbsListView.OnScrollListener() {
                 public void onScrollStateChanged(AbsListView view,int state) {
+                    if (state==SCROLL_STATE_TOUCH_SCROLL) scrollVersion++;
                     scrolling=state!=SCROLL_STATE_IDLE;
                     if (scrolling) following=false;
                     else { following=atBottom(); list.invalidate(); }
@@ -3073,7 +3085,13 @@ public final class MainActivity extends Ui {
             List<Attachment> selected=action.equals("send") || action.equals("steer") || action.equals("queue") ?
                 new ArrayList<>(files):changes==null?Collections.emptyList():new ArrayList<>(changes.added);
             boolean steering=action.equals("steer");
-            if (!steering) { unsubscribe(); actionVersion++; }
+            boolean ordinary=action.equals("send");
+            // The live feed may advance before the HTTP acknowledgement.
+            String sentFrom=head;
+            boolean keepLive=ordinary || steering;
+            if (!keepLive) { unsubscribe(); actionVersion++; }
+            // A scroll after the tap takes precedence over following the send.
+            int scrollAtSend=scrollVersion;
             sending=true; buttons();
             submittingEdit=action.equals("edit");
             if (submittingEdit) {
@@ -3082,7 +3100,7 @@ public final class MainActivity extends Ui {
                 subtitle.setTextColor(MUTED);
             }
             rows.notifyDataSetChanged();
-            if (!steering) main.removeCallbacks(tick);
+            if (!keepLive) main.removeCallbacks(tick);
             Pc host=pc;
             Runnable submit=() -> {
                 boolean attempted=false;
@@ -3101,10 +3119,13 @@ public final class MainActivity extends Ui {
                     } else result=host.post("/action",payload);
                     main.post(() -> {
                         if (current==null || pc!=host) return;
+                        if (ordinary && !sentFrom.isEmpty()) workspace.sentFromHead.put(id,sentFrom);
                         if (!action.equals("edit") && !text.isEmpty() && draft.getText().toString().equals(text)) draft.setText("");
                         if (!action.equals("edit") && !selected.isEmpty()) {files.removeAll(selected);showFiles();}
-                        if (steering || action.equals("send")) {
+                        if (keepLive) {
                             messageAccepted(steering?result.optString("steerId"):requestId,steering?expected:"",text,selected);
+                            if (ordinary && current==this && scrollVersion==scrollAtSend && !selectingMessage())
+                                jumpToLatest();
                             return;
                         }
                         if (action.equals("stop")) stopping=expected;
@@ -3115,6 +3136,8 @@ public final class MainActivity extends Ui {
                     boolean rejected=!attempted || e instanceof Pc.EditRejected;
                     main.post(() -> {
                         if (current!=this) return;
+                        if (ordinary && e instanceof Pc.SendUnconfirmed && !sentFrom.isEmpty())
+                            workspace.sentFromHead.put(id,sentFrom);
                         AlertDialog.Builder failure=new AlertDialog.Builder(MainActivity.this).setTitle("Check this chat");
                         if (action.equals("edit")) {
                             failure.setTitle(rejected ? "Edit failed" : "Edit not confirmed");
@@ -3150,7 +3173,7 @@ public final class MainActivity extends Ui {
                 }
             };
             // History downloads can occupy every worker in the shared pool.
-            if (submittingEdit || steering) new Thread(submit,steering?"CoDirex-steer":"CoDirex-edit").start();
+            if (submittingEdit || keepLive) new Thread(submit,"CoDirex-"+action).start();
             else network.execute(submit);
         }
 

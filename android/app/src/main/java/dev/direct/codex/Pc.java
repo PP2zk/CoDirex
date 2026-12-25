@@ -28,6 +28,13 @@ final class Pc {
         EditRejected(String message) { super(message); }
     }
 
+    static final class SendUnconfirmed extends Failure {
+        SendUnconfirmed(Exception cause) {
+            super("Send not confirmed.");
+            initCause(cause);
+        }
+    }
+
     static String normalize(String address) throws Failure {
         String[] fields = address.split(":", 2);
         return endpoint(fields[0], fields.length == 2 ? fields[1] : DEFAULT_PORT);
@@ -207,6 +214,7 @@ final class Pc {
         if (!pairing && der == null) throw new Failure("Pair with your computer first.");
         URL url = new URL("https://" + address + path);
         HttpsURLConnection conn = (HttpsURLConnection) url.openConnection(Proxy.NO_PROXY);
+        boolean uncertain=false;
         try {
             conn.setSSLSocketFactory(sockets);
             // The full certificate is the identity, independent of LAN address changes.
@@ -237,7 +245,10 @@ final class Pc {
             if (!pairing) conn.setRequestProperty("Authorization", "Bearer " + token);
             byte[] bytes = request.toString().getBytes(StandardCharsets.UTF_8);
             conn.setFixedLengthStreamingMode(bytes.length);
-            try (OutputStream out = conn.getOutputStream()) { out.write(bytes); }
+            try (OutputStream out = conn.getOutputStream()) {
+                uncertain=path.equals("/action") && "send".equals(request.optString("action"));
+                out.write(bytes);
+            }
             int status = conn.getResponseCode();
             if (!pairing) checkPairing(status,conn.getHeaderField(PAIRING_HEADER));
             if (status==404 && path.equals("/chat/slice")) throw new MissingEndpoint();
@@ -254,6 +265,10 @@ final class Pc {
                 }
             }
             JSONObject result = new JSONObject(buffer.toString("UTF-8"));
+            // The companion also returns 409 when the desktop RPC times out.
+            if (uncertain && status>=400 && status<500 && status!=408 && result.has("error")
+                    && !"Desktop did not respond. Check the chat before retrying.".equals(result.optString("error")))
+                uncertain=false;
             if (pairing && status == 202 && result.optBoolean("pending")) return result;
             checked(status,result,pairing || path.equals("/action") || path.equals("/answer"));
             if (pairing && request.has("token") && !cancelled) {
@@ -261,6 +276,9 @@ final class Pc {
                 pairedAt=(date>0 ? date : System.currentTimeMillis())/1000L;
             }
             return result;
+        } catch (Exception e) {
+            if (uncertain) throw new SendUnconfirmed(e);
+            throw e;
         } finally { conn.disconnect(); }
     }
 
