@@ -18,13 +18,15 @@ type activeLane struct {
 	events  []tailEvent
 	size    int
 	failure string
-	// Retain only identity for evicted starts until the authorized index confirms completion.
-	pending map[string]string
+	// Share arrival order and a byte budget, but count starts separately.
+	pending  int
+	sequence uint64
 }
 type tailEvent struct {
 	entry
-	done bool
-	size int
+	done           bool
+	completedOrder uint64
+	size           int
 }
 
 func (a *activeTail) clear(thread string) {
@@ -72,43 +74,62 @@ func (a *activeTail) observe(thread, turn string, done bool, line []byte) {
 		}
 		return
 	}
-	v := tailEvent{event.Params, done, len(line)}
+	v := tailEvent{entry: event.Params, done: done, size: len(line)}
+	if done {
+		l.sequence++
+		v.completedOrder = l.sequence
+	}
+	pos := len(l.events)
 	for i, old := range l.events {
-		if old.Item.ID == v.Item.ID {
-			if old.done && !done {
-				return
-			}
-			l.size -= old.size
-			l.events[i] = v
-			l.size += v.size
-			if l.size > 2<<20 {
-				l.failure = "tail_update_size"
-				l.events = nil
-			}
+		if old.Item.ID != v.Item.ID {
+			continue
+		}
+		if old.Item.Type != v.Item.Type {
+			l.failure = "tail_type_conflict"
 			return
 		}
+		if old.done && !done {
+			return
+		}
+		l.size -= old.size
+		if !old.done {
+			l.pending--
+		}
+		// Keep parallel tools in start order, even if they finish out of order.
+		pos = i
+		break
 	}
-	l.events = append(l.events, v)
+	if pos == len(l.events) {
+		l.events = append(l.events, v)
+	} else {
+		l.events[pos] = v
+	}
 	l.size += v.size
-	for len(l.events) > 64 || l.size > 2<<20 {
-		// A completed item can be recovered from the projection. Never
-		// silently lose an outstanding start.
-		if !l.events[0].done {
-			v := l.events[0].Item
-			if l.pending == nil {
-				l.pending = make(map[string]string)
-			}
-			if old, ok := l.pending[v.ID]; ok && old != v.Type {
-				l.failure = "tail_type_conflict"
-			} else if !ok && (len(l.pending) >= 64 || len(v.ID)+len(v.Type) > 1024) {
-				l.failure = "tail_pending_limit"
-			} else {
-				l.pending[v.ID] = v.Type
+	if !done {
+		l.pending++
+	}
+	if l.pending > 64 {
+		l.failure = "tail_pending_limit"
+		l.events = nil
+		return
+	}
+	// Only completed entries can be recovered from the projection. Never
+	// discard a running item just because newer commands have finished.
+	for len(l.events)-l.pending > 64 || l.size > 2<<20 {
+		// Evict by completion order, not by display position.
+		i := -1
+		for j, e := range l.events {
+			if e.done && (i < 0 || e.completedOrder < l.events[i].completedOrder) {
+				i = j
 			}
 		}
-		l.size -= l.events[0].size
-		l.events[0] = tailEvent{}
-		l.events = l.events[1:]
+		if i < 0 || l.events[i].Item.ID == v.Item.ID {
+			l.failure = "tail_update_size"
+			l.events = nil
+			return
+		}
+		l.size -= l.events[i].size
+		l.events = slices.Delete(l.events, i, i+1)
 	}
 }
 
@@ -133,29 +154,24 @@ func (a *activeTail) merge(thread, turn string, rows []entry) ([]entry, string) 
 		seen[e.Item.ID] = i
 	}
 	// Validate before compacting the slice. A stale snapshot must not mutate the lane.
-	for id, typ := range l.pending {
-		i, ok := seen[id]
-		if !ok {
-			return nil, "tail_pending_missing"
-		}
-		if rows[i].Item.Type != typ {
-			return nil, "tail_type_mismatch"
-		}
-		if rows[i].CompletedAtMs <= 0 {
-			return nil, "tail_pending_incomplete"
-		}
-	}
 	for _, v := range l.events {
-		if i, ok := seen[v.Item.ID]; ok && rows[i].Item.Type != v.Item.Type {
-			return nil, "tail_type_mismatch"
+		if i, ok := seen[v.Item.ID]; ok {
+			if rows[i].Item.Type != v.Item.Type {
+				return nil, "tail_type_mismatch"
+			}
+			if !v.done && rows[i].CompletedAtMs <= 0 {
+				return nil, "tail_pending_incomplete"
+			}
 		}
 	}
-	l.pending = nil
 	var extra []entry
 	keep := l.events[:0]
 	for _, v := range l.events {
 		if _, ok := seen[v.Item.ID]; ok {
 			l.size -= v.size
+			if !v.done {
+				l.pending--
+			}
 			continue
 		}
 		keep = append(keep, v)

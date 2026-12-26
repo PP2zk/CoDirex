@@ -20,7 +20,7 @@ func TestTailRecovery(t *testing.T) {
 			if i == 0 && method == "item/completed" {
 				continue
 			}
-			b.observe([]byte(fmt.Sprintf(`{"method":"%s","params":{"threadId":"thread","turnId":"turn","item":{"id":"%s","type":"commandExecution"}}}`, method, id)))
+			b.observe([]byte(fmt.Sprintf(`{"method":"%s","params":{"threadId":"thread","turnId":"turn","item":{"id":"%s","type":"commandExecution","status":"inProgress","command":"work"}}}`, method, id)))
 		}
 		rows = append(rows, entry{TurnID: "turn", Item: item{ID: id, Type: "commandExecution"}, CompletedAtMs: 7})
 	}
@@ -31,8 +31,11 @@ func TestTailRecovery(t *testing.T) {
 		}
 		return got
 	}
-	if merge(rows[1:], "tail_pending_missing") != nil {
-		t.Fatal("lost pending start")
+	for range 2 {
+		got := merge(rows[1:], "")
+		if len(got) != 65 || got[0].Item.ID != "0" || got[0].Item.Status != "inProgress" || got[0].Item.Command != "work" {
+			t.Fatal("missing live command")
+		}
 	}
 	rows[0].CompletedAtMs = 0
 	if merge(rows, "tail_pending_incomplete") != nil {
@@ -55,8 +58,8 @@ func TestTailLateCompletion(t *testing.T) {
 		a.observe("thread", "turn", i != 0, []byte(fmt.Sprintf(`{"params":{"turnId":"turn","item":{"id":"%d","type":"agentMessage"}}}`, i)))
 	}
 	a.observe("thread", "turn", true, []byte(`{"params":{"turnId":"turn","item":{"id":"0","type":"agentMessage"}}}`))
-	if got, why := a.merge("thread", "turn", nil); got != nil || why != "tail_pending_missing" {
-		t.Fatal("premature recovery", why)
+	if got, why := a.merge("thread", "turn", nil); len(got) != 64 || why != "" || got[63].Item.ID != "0" || got[0].Item.ID != "64" {
+		t.Fatal("late completion missing before index commit", why)
 	}
 	row := entry{TurnID: "turn", Item: item{ID: "0", Type: "agentMessage"}, CompletedAtMs: 10}
 	got, why := a.merge("thread", "turn", []entry{row})
@@ -104,4 +107,61 @@ func TestMobileHistoryTiming(t *testing.T) {
 	if !regexp.MustCompile(`client=mobile path=metadata elapsed_ms=[0-9]+ retry= native_ms=[1-9][0-9]* native_error=false`).MatchString(line) || strings.Contains(line, "private-id") || strings.Contains(line, "secret") {
 		t.Fatal(line)
 	}
+}
+
+func TestLongCommandsAcrossHistoryReads(t *testing.T) {
+	var a activeTail
+	observe := func(id string, done bool) {
+		status := "inProgress"
+		if done {
+			status = "completed"
+		}
+		a.observe("chat", "turn", done, []byte(fmt.Sprintf(`{"params":{"turnId":"turn","item":{"id":"%s","type":"commandExecution","status":"%s","command":"test"}}}`, id, status)))
+	}
+	observe("first", false)
+	observe("second", false)
+	for i := range 160 {
+		id := fmt.Sprint(i)
+		observe(id, false)
+		observe(id, true)
+	}
+	check := func(rows []entry, want ...string) {
+		t.Helper()
+		got, why := a.merge("chat", "turn", rows)
+		if why != "" || len(got) != len(rows)+len(want) {
+			t.Fatalf("got %d, reason %s", len(got), why)
+		}
+		for i, id := range want {
+			if got[i].Item.ID != id {
+				t.Fatalf("index %d: %s", i, got[i].Item.ID)
+			}
+		}
+	}
+	// Completed window retains its own 64 slots regardless of live work.
+	got, why := a.merge("chat", "turn", nil)
+	if why != "" || len(got) != 66 || got[0].Item.ID != "159" || got[63].Item.ID != "96" {
+		t.Fatal(why, len(got))
+	}
+	rows := got[:64:64]
+	check(rows, "second", "first")
+	observe("first", true)
+	observe("first", false)
+	check(rows, "second", "first")
+	if out, _ := a.merge("chat", "turn", rows); out[1].Item.Status != "completed" {
+		t.Fatal("late start replaced completion")
+	}
+	rows = append(rows, entry{TurnID: "turn", Item: item{ID: "first", Type: "commandExecution"}, CompletedAtMs: 11})
+	check(rows, "second")
+	// Missing completion notification, but the index is authoritative.
+	rows = append(rows, entry{TurnID: "turn", Item: item{ID: "second", Type: "commandExecution"}, CompletedAtMs: 12})
+	check(rows)
+	check(nil)
+	for i := range 65 {
+		observe(fmt.Sprint(i), false)
+	}
+	if got, why := a.merge("chat", "turn", rows); why != "tail_pending_limit" || got != nil {
+		t.Fatal("unsafe overflow", why)
+	}
+	a.clear("chat")
+	check(nil)
 }
