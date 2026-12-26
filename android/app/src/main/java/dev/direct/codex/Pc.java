@@ -225,7 +225,7 @@ final class Pc {
                 } catch (Exception e) { return false; }
             });
             conn.setConnectTimeout(4500);
-            conn.setReadTimeout((path.equals("/dictate") || path.equals("/dictate/chatgpt")) ? 60000 : path.equals("/edit/status") ? 23000 : path.equals("/thumbnail") ? 35000 : path.equals("/chat/slice") ? (request.has("cursor") ? 65000 : 35000)
+            conn.setReadTimeout((path.equals("/dictate") || path.equals("/dictate/chatgpt")) ? 60000 : path.equals("/thumbnail") ? 35000 : path.equals("/chat/slice") ? (request.has("cursor") ? 65000 : 35000)
                 : path.equals("/action") || (path.equals("/session") && "create".equals(request.optString("action"))) ? 30000 : 15000);
             conn.setInstanceFollowRedirects(false);
             conn.setUseCaches(false);

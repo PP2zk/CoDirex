@@ -8,7 +8,7 @@ import android.os.Bundle;
 // Opt-in Android Keystore and pairing lifecycle check on a disposable emulator.
 public final class StateCheck extends Instrumentation {
     private boolean requests,preview,cache,reads,questions;
-    private String fixture,handoff,uploads,heartbeat,send;
+    private String fixture,handoff,uploads,heartbeat,send,edit;
     private Bundle timing;
     @Override public void onCreate(Bundle args) {
         super.onCreate(args);
@@ -19,6 +19,7 @@ public final class StateCheck extends Instrumentation {
         fixture=args.getString("fixture");
         handoff=args.getString("handoff");
         send=args.getString("send");
+        edit=args.getString("edit");
         uploads=args.getString("uploads");
         heartbeat=args.getString("heartbeat");
         if (args.containsKey("timing")) timing=args;
@@ -30,6 +31,26 @@ public final class StateCheck extends Instrumentation {
     @Override public void onStart() {
         Bundle result=new Bundle();
         try {
+            if (edit!=null) {
+                String[] parts=edit.split(":",2);
+                Pc host=new Pc("10.0.2.2:"+parts[0],"fixture",java.util.Base64.getDecoder().decode(parts[1]));
+                for (String mode:new String[]{"reject","late","timeout"}) {
+                    var payload=new org.json.JSONObject().put("id","chat").put("action","edit").put("requestId",mode);
+                    long start=System.nanoTime();
+                    String outcome="late";
+                    try {
+                        LiveSocket.submitEdit(host,payload,start+LiveSocket.EDIT_TIMEOUT);
+                    } catch(Pc.EditRejected e) { outcome="reject"; }
+                    catch(Pc.Failure e) { outcome="timeout"; }
+                    long ms=(System.nanoTime()-start)/1000000;
+                    if (!mode.equals(outcome) || (mode.equals("reject")?ms>5000:
+                            mode.equals("late")?ms<17000 || ms>=20000:ms<19500 || ms>21500))
+                        throw new AssertionError(mode+" returned "+outcome+" after "+ms);
+                    result.putLong(mode,ms);
+                }
+                finish(Activity.RESULT_OK,result);
+                return;
+            }
             if (heartbeat!=null) {
                 ReplyReadCheck.heartbeat(this,heartbeat,preview);
                 result.putString("checks","Heartbeat summary passed");

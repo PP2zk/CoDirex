@@ -4,6 +4,7 @@ import (
 	"io"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestDesktopEditReceipt(t *testing.T) {
@@ -25,7 +26,7 @@ func TestDesktopEditReceipt(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			b := &broker{dest: io.Discard, prefix: "internal-"}
-			e := &editReceipt{thread: "chat", target: "old", head: "head", text: "test"}
+			e := &editReceipt{trace: &editTrace{start: time.Now()}, thread: "chat", target: "old", head: "head", text: "test"}
 			b.editReceipt.Store(e)
 			if err := b.forwardDesktop([]byte(tc.rev)); err != nil {
 				t.Fatal(err)
@@ -36,6 +37,17 @@ func TestDesktopEditReceipt(t *testing.T) {
 			}
 			if e.confirmed.Load() || b.consume([]byte(tc.result)) || e.confirmed.Load() != tc.want {
 				t.Fatal("incorrect or intercepted confirmation")
+			}
+			if tc.want {
+				stages := strings.Fields(e.trace.stages.String())
+				if len(stages) != 4 {
+					t.Fatal(stages)
+				}
+				for i, want := range []string{"revert=", "revertReply=", "start=", "startReply="} {
+					if !strings.HasPrefix(stages[i], want) {
+						t.Fatal(stages)
+					}
+				}
 			}
 		})
 	}

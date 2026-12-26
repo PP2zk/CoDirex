@@ -27,10 +27,11 @@ import (
 const (
 	editNavigationTimeout = 4 * time.Second
 	editDiscoveryTimeout  = 7 * time.Second
-	editTimeout           = 12 * time.Second
+	pipeTimeout           = 12 * time.Second
+	editTimeout           = 20 * time.Second
 	answerTimeout         = 8 * time.Second
-	// The pipe starts listening at commit, before the initial HTTP deadline.
-	editAckTimeout = editTimeout + lateEditWindow
+	// Bound the already committed invocation independently of the shared pipe setup.
+	editAckTimeout = editTimeout
 )
 
 var noEditor = errors.New("Desktop editor unavailable. Open this message in ChatGPT with CoDirex and try again.")
@@ -352,7 +353,7 @@ func (d *desktopPipe) handle(c net.Conn) {
 			c.Close()
 		}
 	}()
-	ctx, cancel := context.WithTimeout(context.Background(), editTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), pipeTimeout)
 	defer cancel()
 	deadline, _ := ctx.Deadline()
 	c.SetDeadline(deadline)

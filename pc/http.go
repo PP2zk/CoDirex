@@ -95,7 +95,7 @@ func (a api) route(r *http.Request) (int, object) {
 		wait = 55 * time.Second
 	}
 	if r.URL.Path == "/edit/status" {
-		wait = lateEditWindow + time.Second
+		wait = editTimeout
 	}
 	if r.URL.Path == "/chat/slice" || r.URL.Path == "/thumbnail" {
 		wait = 30 * time.Second

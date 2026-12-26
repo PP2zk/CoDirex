@@ -2901,7 +2901,7 @@ public final class MainActivity extends Ui {
                 return;
             }
             if (edit && !canEdit()) {
-                toast(submittingEdit?"Submitting edit…":sending?"Sending…":
+                toast(submittingEdit?"Applying edit…":sending?"Sending…":
                     !online || head.isEmpty()?"Waiting for the latest chat…":
                     isIdle()?"Editing is unavailable for this chat.":"Wait for this turn to finish.");
                 return;
@@ -3075,7 +3075,7 @@ public final class MainActivity extends Ui {
 
         void postAction(String action,String expected,String text,String item,String source,String atOpen,EditFiles changes) {
             if(applyingModel && !action.equals("stop")) {toast("Saving model settings…");return;}
-            long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(15);
+            long deadline=System.nanoTime()+LiveSocket.EDIT_TIMEOUT;
             String settingsProvider=provider;
             ModelPicker.Choice settings=switch(action) {
                 case "send","resume","edit" -> turnSettings.get(id);
@@ -3096,7 +3096,7 @@ public final class MainActivity extends Ui {
             submittingEdit=action.equals("edit");
             if (submittingEdit) {
                 reloadHistory=true;
-                subtitle.setText("Submitting edit…");
+                subtitle.setText("Applying edit…");
                 subtitle.setTextColor(MUTED);
             }
             rows.notifyDataSetChanged();
@@ -3115,7 +3115,7 @@ public final class MainActivity extends Ui {
                     attempted=true;
                     JSONObject result;
                     if (action.equals("edit")) { result=null; LiveSocket.submitEdit(host,payload,Attachment.total(selected)>(8<<20)?
-                        System.nanoTime()+TimeUnit.SECONDS.toNanos(15):deadline);
+                        System.nanoTime()+LiveSocket.EDIT_TIMEOUT:deadline);
                     } else result=host.post("/action",payload);
                     main.post(() -> {
                         if (current==null || pc!=host) return;
@@ -3162,47 +3162,15 @@ public final class MainActivity extends Ui {
                                     toast("Chat changed. Reopen the message.");
                                 });
                         }
-                        boolean uncertain=action.equals("edit") && !rejected;
-                        AlertDialog dialog=failure
-                            .setMessage(error(e)+(uncertain?"\n\nChecking for late confirmation. Do not resend yet.":
-                                "\n\nCheck the latest messages before retrying."))
+                        failure.setMessage(error(e)+"\n\nCheck the latest messages before retrying.")
                             .setPositiveButton("OK",null).show();
                         submitted();
-                        if (uncertain) checkEdit(host,requestId,dialog);
                     });
                 }
             };
             // History downloads can occupy every worker in the shared pool.
             if (submittingEdit || keepLive) new Thread(submit,"CoDirex-"+action).start();
             else network.execute(submit);
-        }
-
-        void checkEdit(Pc host,String requestId,AlertDialog dialog) {
-            new Thread(()->{
-                boolean applied=false;
-                try {
-                    JSONObject query=new JSONObject().put("id",id).put("requestId",requestId);
-                    applied=host.post("/edit/status",query).optBoolean("confirmed");
-                } catch(Exception ignored) { /* No confirmation. Never replay /action. */ }
-                boolean confirmed=applied;
-                main.post(()->editResult(host,dialog,confirmed));
-            },"CoDirex-edit-status").start();
-        }
-
-        void editResult(Pc host,AlertDialog dialog,boolean confirmed) {
-            if (isFinishing() || isDestroyed()) return;
-            if (!confirmed) {
-                if (dialog.isShowing()) dialog.setMessage("Unable to confirm this edit. Check the latest messages before retrying.");
-                return;
-            }
-            if (dialog.isShowing()) dialog.dismiss();
-            if (pc!=host) return;
-            toast("Edit applied");
-            if (current==this && !sending && editor==null) {
-                unsubscribe();
-                reloadHistory=true;
-                later(0);
-            }
         }
 
         void submitted() {

@@ -141,13 +141,21 @@ func (s *service) turnMessages(ctx context.Context, t thread, tr turn, preview f
 			}
 		}
 		if indexed != nil {
-			indexed = b.tail.merge(id, tr.ID, indexed)
+			indexed, trace.reason = b.tail.merge(id, tr.ID, indexed)
 		}
 	} else if tr.Status == "inProgress" {
+		if indexed != nil {
+			trace.reason = "tail_unavailable"
+		}
 		indexed = nil
 	}
-	trace.record("mobile", start, indexed != nil)
+	readStart := time.Now()
 	m, err := s.readTurnItems(ctx, id, tr.ID, &opening, indexed, preview, observers...)
+	if indexed == nil {
+		trace.native = time.Since(readStart)
+		trace.nativeFailed = err != nil
+	}
+	trace.log("mobile", start, readStart.Sub(start), indexed != nil)
 	content := turnContent{messages: m, opening: opening, changes: saved.report().summary()}
 	if hint.Key != "" && !hint.blocked {
 		hint.Cwd = t.Cwd

@@ -246,7 +246,11 @@ func (t thread) acceptsEdit() bool {
 }
 
 func (s *service) replaceFrom(ctx context.Context, q request, initial thread) error {
-	receipt := &editReceipt{settings: q.Settings, thread: q.ID, target: q.TurnID, head: q.HeadID, text: q.Text}
+	expires := time.Now().Add(editTimeout)
+	if deadline, ok := ctx.Deadline(); ok && deadline.Before(expires) {
+		expires = deadline
+	}
+	receipt := &editReceipt{trace: q.trace, settings: q.Settings, thread: q.ID, target: q.TurnID, head: q.HeadID, text: q.Text}
 	receipt.done, receipt.expired = make(chan struct{}), make(chan struct{})
 	q.receipt = receipt
 	check := func(t thread) error {
@@ -305,11 +309,24 @@ func (s *service) replaceFrom(ctx context.Context, q request, initial thread) er
 			b.editReceipt.CompareAndSwap(receipt, nil)
 		}
 		requestID := q.RequestID
-		time.AfterFunc(lateEditWindow, func() {
-			b.editReceipt.CompareAndSwap(receipt, nil)
+		// The phone and any status query share one deadline.
+		time.AfterFunc(time.Until(expires), func() {
 			s.editResults.Delete(requestID)
 			close(receipt.expired)
 		})
+		if b.editReceipt.Load() == receipt {
+			// A native revert already in flight cannot be cancelled. Preserve
+			// the previous 32s safety bound for matching its replacement so
+			// late starts do not silently lose attachments or model settings.
+			// This guard never extends the HTTP wait or submits another edit.
+			guard := expires
+			if receipt.plan != nil || receipt.settings != nil {
+				guard = guard.Add(32*time.Second - editTimeout)
+			}
+			time.AfterFunc(time.Until(guard), func() {
+				b.editReceipt.CompareAndSwap(receipt, nil)
+			})
+		}
 	}
 	if errors.Is(err, uncertainEdit) && receipt.confirmed.Load() {
 		return nil

@@ -908,20 +908,6 @@ final class ReplyReadCheck {
             test.runOnMainSync(ui::hideKeyboard);
             settle(test);
             draftPhoto(test,ui,chat,draft,false);
-            Method result=chat.getClass().getDeclaredMethod("editResult",Pc.class,AlertDialog.class,boolean.class);
-            result.setAccessible(true);
-            FutureTask<Void> dialogs=new FutureTask<>(()->{
-                AlertDialog late=new AlertDialog.Builder(ui).setMessage("Edit not confirmed").show();
-                AlertDialog other=new AlertDialog.Builder(ui).setMessage("Other request").show();
-                result.invoke(chat,pc,late,false);
-                check(late.isShowing(),"unconfirmed edit dismissed");
-                result.invoke(chat,pc,late,true);
-                check(!late.isShowing() && other.isShowing(),"late confirmation dismissed wrong dialog");
-                other.dismiss();
-                return null;
-            });
-            test.runOnMainSync(dialogs);
-            dialogs.get();
             ProgressLine line=(ProgressLine)field(chat,"progress").get(chat);
             test.runOnMainSync(()->{
                 line.update(true,true);

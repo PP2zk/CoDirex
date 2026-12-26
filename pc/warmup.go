@@ -191,7 +191,7 @@ func (d *desktopPipe) warmOnce(parent context.Context, c net.Conn, id string, un
 	if open(id) == nil {
 		d.warm.Lock()
 		if unloaded || !d.warm.loaded[id] {
-			d.warm.pending[id] = time.Now().Add(editTimeout)
+			d.warm.pending[id] = time.Now().Add(pipeTimeout)
 		}
 		d.warm.Unlock()
 	}

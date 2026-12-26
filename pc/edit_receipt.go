@@ -5,11 +5,7 @@ import (
 	"encoding/json"
 	"sync"
 	"sync/atomic"
-	"time"
 )
-
-// Only the acknowledgement can outlive the submission deadline.
-const lateEditWindow = 20 * time.Second
 
 func (e *editReceipt) confirm() {
 	if e.confirmed.CompareAndSwap(false, true) && e.done != nil {
@@ -36,6 +32,7 @@ func (s *service) editStatus(ctx context.Context, q request) object {
 
 // Never send another revert or infer success from "active".
 type editReceipt struct {
+	trace                      *editTrace
 	plan                       *filePlan
 	original                   *editContent
 	settings                   *turnSettings
@@ -57,6 +54,7 @@ func (e *editReceipt) request(id, method, before, trigger string, input json.Raw
 		}
 		e.revertID, e.startID, e.reverted = "", "", false
 		if before == e.target {
+			e.trace.mark("revert")
 			e.revertID = id
 		}
 	case "turn/start":
@@ -71,6 +69,7 @@ func (e *editReceipt) request(id, method, before, trigger string, input json.Raw
 			original = &editContent{}
 		}
 		if trigger == "edit_user_message" && ok && parts.body == e.text && original.sameAttachments(parts) {
+			e.trace.mark("start")
 			e.startID = id
 			return e.settings, e.plan, nil
 		}
@@ -97,8 +96,10 @@ func (e *editReceipt) reply(line []byte) {
 	switch string(r.ID) {
 	case e.revertID:
 		e.revertID = ""
+		e.trace.mark("revertReply")
 		e.reverted = ok
 	case e.startID:
+		e.trace.mark("startReply")
 		e.startID = ""
 		if ok {
 			t := r.Result.Turn

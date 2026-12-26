@@ -68,6 +68,8 @@ final class LiveSocket extends WebSocketListener {
         catch(java.io.IOException e) {throw new Pc.Failure("Upload interrupted. Message not sent. Check the connection and try again.");}
     }
 
+    static final long EDIT_TIMEOUT=TimeUnit.SECONDS.toNanos(20);
+
     // One deadline covers connecting, writing and reading. Never replay an edit.
     static void submitEdit(Pc pc,JSONObject payload,long deadlineNanos) throws Exception {
         if (!pc.hasCertificate()) throw new Pc.EditRejected("Pair with your computer first.");
@@ -86,12 +88,36 @@ final class LiveSocket extends WebSocketListener {
         long remaining=deadlineNanos-System.nanoTime();
         if (remaining<=0) throw new Pc.EditRejected("Timed out before sending the edit.");
         call.timeout().timeout(remaining,TimeUnit.NANOSECONDS);
+        try {
+            editResponse(pc,call,true);
+        } catch (Pc.EditRejected rejected) {
+            throw rejected;
+        } catch (Exception uncertain) {
+            // An older companion may return before the edit finishes. Only
+            // query this receipt, using what remains of the original deadline.
+            try {
+                JSONObject query=new JSONObject().put("id",payload.getString("id"))
+                    .put("requestId",payload.getString("requestId"));
+                Request status=request.newBuilder().url("https://"+pc.address+"/edit/status")
+                    .post(RequestBody.create(query.toString(),MediaType.get("application/json"))).build();
+                Call check=http.newCall(status);
+                long left=deadlineNanos-System.nanoTime();
+                if (left>0) {
+                    check.timeout().timeout(left,TimeUnit.NANOSECONDS);
+                    if (editResponse(pc,check,false).optBoolean("confirmed")) return;
+                }
+            } catch (Exception ignored) { /* An unavailable receipt cannot prove rejection. */ }
+            throw new Pc.Failure("Unable to confirm this edit.");
+        }
+    }
+
+    private static JSONObject editResponse(Pc pc,Call call,boolean requireOk) throws Exception {
         try(Response response=call.execute()) {
             checkPairing(pc,response);
             ResponseBody reply=response.body();
             if(reply==null || reply.source().request(128*1024L))
                 throw new Pc.Failure("Unexpected edit response.");
-            Pc.checked(response.code(),new JSONObject(reply.string()),true);
+            return Pc.checked(response.code(),new JSONObject(reply.string()),requireOk);
         }
     }
 

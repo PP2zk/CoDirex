@@ -13,12 +13,15 @@ import (
 // Local diagnostics contain only timestamps, fixed stage labels and elapsed
 // milliseconds. Never persist RPC payloads, errors, IDs or message text.
 type editTrace struct {
+	mu     sync.Mutex
 	start  time.Time
 	stages strings.Builder
 }
 
 func (t *editTrace) mark(stage string) {
 	if t != nil {
+		t.mu.Lock()
+		defer t.mu.Unlock()
 		fmt.Fprintf(&t.stages, " %s=%d", stage, time.Since(t.start).Milliseconds())
 	}
 }
@@ -58,6 +61,9 @@ func (t *editTrace) save(err error) {
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|flag, 0600)
 	if err == nil {
 		defer f.Close()
-		fmt.Fprintln(f, t.start.Format(time.RFC3339Nano), t.stages.String())
+		t.mu.Lock()
+		stages := t.stages.String()
+		t.mu.Unlock()
+		fmt.Fprintln(f, t.start.Format(time.RFC3339Nano), stages)
 	}
 }
