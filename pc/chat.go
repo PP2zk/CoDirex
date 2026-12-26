@@ -26,6 +26,7 @@ type service struct {
 	editor         func(context.Context, request, func() error) error
 	history        turnCache
 	decisions      sync.Map // latest verified completion decision per thread
+	recentTimes    sync.Map // validated history leaf -> last available Sent/Completed time
 	activities     activityCache
 	projectionHome string
 	projects       projectCache
@@ -62,6 +63,7 @@ type request struct {
 	ItemID, HeadID, OriginalHash                        string
 }
 type thread struct {
+	activityMs                                         int64
 	ConfigProfile                                      string `json:"-"`
 	Cwd                                                string
 	ReasoningEffort, ServiceTier                       string
@@ -196,7 +198,11 @@ func (s *service) listSince(ctx context.Context, q request, since int64) (object
 	if b, ok := s.rpc.(*broker); ok {
 		revision = b.sessionRevision.Load()
 	}
-	res, err := s.threadPage(ctx, q)
+	fetch := s.threadPage
+	if since == 0 {
+		fetch = s.recentPage
+	}
+	res, err := fetch(ctx, q)
 	if err != nil {
 		return nil, err
 	}
@@ -207,6 +213,10 @@ func (s *service) listSince(ctx context.Context, q request, since int64) (object
 	rows := make([]object, 0, len(res.Data))
 	for _, t := range res.Data {
 		row := t.view()
+		if since == 0 && s.projectionHome != "" {
+			row["updatedAt"] = t.activityMs / 1000
+			row["activityAtMs"] = t.activityMs
+		}
 		if b, ok := s.rpc.(*broker); ok && t.Status.Type == "active" {
 			b.attachAttention(row, t)
 		}

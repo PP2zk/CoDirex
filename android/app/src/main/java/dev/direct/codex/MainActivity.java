@@ -832,8 +832,8 @@ public final class MainActivity extends Ui {
         }
     }
 
-    private String age(long timestamp) {
-        long minutes=Math.max(0,System.currentTimeMillis()-timestamp)/60000L;
+    private String age(long ageMs) {
+        long minutes=ageMs/60000L;
         if (minutes < 1) return "Now";
         if (minutes < 60) return minutes+"m";
         if (minutes < 1440) return minutes/60+"h";
@@ -1224,6 +1224,13 @@ public final class MainActivity extends Ui {
             nextExpiry=Long.MAX_VALUE;
             if (current==this && foreground) list.invalidateViews();
         };
+        void scheduleExpiry(long elapsed,long remaining) {
+            if (current==this && foreground && elapsed+remaining<nextExpiry) {
+                main.removeCallbacks(expire);
+                nextExpiry=elapsed+remaining;
+                main.postDelayed(expire,remaining);
+            }
+        }
         void stopExpiry() {
             main.removeCallbacks(expire);
             nextExpiry=Long.MAX_VALUE;
@@ -1246,16 +1253,17 @@ public final class MainActivity extends Ui {
                 TextView name=flex(row,label(item.optString("title"),16,TEXT,true));
                 name.setMaxLines(2); name.setEllipsize(TextUtils.TruncateAt.END);
                 gap(row,8);
-                long time=item.optLong("updatedAt")*1000L;
-                if (time>0) row.addView(single(age(time),12,MUTED,false));
                 long elapsed=SystemClock.elapsedRealtime();
+                long time=item.optLong("activityAtMs",item.optLong("updatedAt")*1000L);
+                if (time>0) {
+                    long ageMs=Math.max(0,clockOffset+elapsed-time);
+                    row.addView(single(age(ageMs),12,MUTED,false));
+                    long unit=ageMs<3600000L?60000L:ageMs<86400000L?3600000L:86400000L;
+                    scheduleExpiry(elapsed,unit-ageMs%unit);
+                }
                 long remaining=Alerts.unreadMillis(MainActivity.this,hostKey,item,clockOffset+elapsed);
                 if (remaining>0) {
-                    if (current==Threads.this && foreground && elapsed+remaining<nextExpiry) {
-                        main.removeCallbacks(expire);
-                        nextExpiry=elapsed+remaining;
-                        main.postDelayed(expire,remaining);
-                    }
+                    scheduleExpiry(elapsed,remaining);
                     gap(row,8);
                     View dot=add(row,new View(MainActivity.this),dp(9),dp(9),0);
                     dot.setBackground(shape(0xff2382fa,5,0));

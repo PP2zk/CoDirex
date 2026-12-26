@@ -39,7 +39,7 @@ func (b *broker) broadcast(id, method string) {
 		b.signalWatchers()
 	case "thread/settings/updated", "thread/compacted", "item/started", "item/completed", "thread/queue/changed", "thread/prediction/updated", "turn/plan/updated", "turn/diff/updated":
 		chatOnly = true
-	case "turn/completed", "thread/readState/changed", "phone/action", "thread/started", "thread/rollback", "thread/rolledBack":
+	case "user/sent", "turn/completed", "thread/readState/changed", "phone/action", "thread/started", "thread/rollback", "thread/rolledBack":
 		settle = true
 	case "project/changed", "thread/project/updated", "turn/started", "thread/name/updated", "thread/unarchived", "thread/metadata/updated":
 	default:

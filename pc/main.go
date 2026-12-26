@@ -230,7 +230,12 @@ func (b *broker) observe(line []byte) {
 	case "turn/started", "thread/readState/changed":
 		b.signalWatchers()
 	}
-	b.broadcast(p.ThreadID, e.Method)
+	// A desktop steer can add a Sent bubble without starting a new turn.
+	if e.Method == "item/completed" && p.Item.Type == "userMessage" {
+		b.broadcast(p.ThreadID, "user/sent")
+	} else {
+		b.broadcast(p.ThreadID, e.Method)
+	}
 }
 
 func (b *broker) live(id, turn string) object {
