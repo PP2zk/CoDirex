@@ -45,7 +45,8 @@ type desktopQuestion struct {
 	Keys      []string
 }
 type editInput struct {
-	OpenSkydive                  bool `json:",omitempty"`
+	IndexStatus                  string `json:",omitempty"`
+	OpenSkydive                  bool   `json:",omitempty"`
 	receipt                      *editReceipt
 	ID, TurnID, HeadID, Text     string
 	Prediction, Activity, Warmup bool
@@ -361,6 +362,13 @@ func (d *desktopPipe) handle(c net.Conn) {
 	enc := json.NewEncoder(c)
 	var input editInput
 	if dec.Decode(&input) != nil {
+		return
+	}
+	if input.IndexStatus != "" {
+		switch input.IndexStatus {
+		case "ready", "cache_missing", "cache_unavailable", "cache_home", "manifest", "desktop_changed", "runtime_missing_or_changed", "helper_missing_or_changed", "launch_failed":
+			d.health.observe("Long chat edit acceleration", "", input.IndexStatus)
+		}
 		return
 	}
 	if input.OpenSkydive {

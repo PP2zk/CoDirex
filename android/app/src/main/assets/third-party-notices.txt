@@ -232,3 +232,9 @@ org.jetbrains:annotations:13.0
    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
    See the License for the specific language governing permissions and
    limitations under the License.
+
+JLaTeXMath Android 0.2.0 (ru.noties:jlatexmath-android)
+See jlatexmath-LICENSE.txt for the linking exception and jlatexmath-COPYING.txt for GPL v2.
+The unmodified library source accompanies this release as jlatexmath-android-0.2.0-source.zip.
+https://github.com/noties/jlatexmath-android/tree/v0.2.0
+Font notices are included under org/scilab/forge/jlatexmath/fonts/licences/.

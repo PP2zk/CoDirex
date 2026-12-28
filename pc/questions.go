@@ -249,6 +249,15 @@ func (b *broker) forwardDesktop(line []byte) error {
 	if json.Unmarshal(line, &r) != nil || len(r.ID) == 0 {
 		return b.send(line)
 	}
+	if l := b.light; l != nil && r.Params.ThreadID != "" {
+		id := r.Params.ThreadID
+		if _, busy := l.editing.Load(id); busy && (r.Method == "thread/revert" || r.Method == "turn/start" || r.Method == "thread/resume" || r.Method == "thread/unsubscribe" || r.Method == "thread/rollback" || r.Method == "thread/archive") {
+			return b.toDesktop(object{"id": r.ID, "error": object{"code": -32600, "message": "This conversation is being edited. Wait for the edit to finish."}})
+		}
+		if r.Method == "thread/resume" {
+			line = l.resumeOptions(line, id)
+		}
+	}
 	if r.Method == "thread/sample/cancel" && b.suggestions != nil {
 		b.suggestions.cancel(line)
 	}
@@ -271,6 +280,12 @@ func (b *broker) forwardDesktop(line []byte) error {
 		if err != nil {
 			return b.toDesktop(object{"id": r.ID, "error": object{"code": -32600, "message": "The edited attachments changed. Check this conversation."}})
 		}
+	}
+	if l := b.light; l != nil && r.Method == "thread/revert" && uuid.MatchString(r.Params.BeforeTurnID) && uuid.MatchString(r.Params.ThreadID) {
+		id := r.Params.ThreadID
+		l.editing.Store(id, true)
+		go b.handoff(line, r.ID, id)
+		return nil
 	}
 	if r.Method != "" && r.Method != "turn/steer" {
 		return b.send(line)

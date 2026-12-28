@@ -27,6 +27,7 @@ import static dev.direct.codex.Ui.*;
 final class Markdown {
     private final Ui ui;
     private final Parser parser=Parser.builder()
+        .customInlineContentParserFactory(new Equation.Factory())
         .extensions(Collections.singletonList(TablesExtension.create())).build();
     private final LruCache<String,Node> documents=new LruCache<>(256*1024) {
         @Override protected int sizeOf(String source, Node node) { return source.length()+128; }
@@ -43,7 +44,19 @@ final class Markdown {
         Node root=documents.get(source);
         SpannableStringBuilder prose=new SpannableStringBuilder();
         for (Node block=root.getFirstChild();block!=null;block=block.getNext()) {
-            if (block instanceof TableBlock || block instanceof FencedCodeBlock ||
+            if (block instanceof Paragraph && block.getFirstChild() instanceof Equation eq &&
+                eq.display && eq.getNext()==null) {
+                flush(wrap,prose,open);
+                if (wrap.getChildCount()>0) ui.gap(wrap,12);
+                append(prose,eq,0);
+                TextView formula=text(prose,18,TEXT);
+                formula.setGravity(Gravity.CENTER_HORIZONTAL);
+                HorizontalScrollView scroll=ui.fill(wrap,new HorizontalScrollView(ui));
+                scroll.setFillViewport(true);
+                scroll.addView(formula,WRAP,WRAP);
+                prose.clear();
+                prose.clearSpans();
+            } else if (block instanceof TableBlock || block instanceof FencedCodeBlock ||
                 block instanceof IndentedCodeBlock || block instanceof ThematicBreak) {
                 flush(wrap,prose,open);
                 if (wrap.getChildCount()>0) ui.gap(wrap,12);
@@ -82,7 +95,7 @@ final class Markdown {
         if (open==null) return;
         LinkTargets.scan(out.toString(),(start,end,target)->{
             // A URL-looking label or nested image must use its outer Markdown destination.
-            if (out.getSpans(start,end,Annotation.class).length==0)
+            if (out.getSpans(start,end,Annotation.class).length==0 && out.getSpans(start,end,ReplacementSpan.class).length==0)
                 link(out,start,end,target,open);
         });
         for (Annotation a:out.getSpans(0,out.length(),Annotation.class)) {
@@ -107,7 +120,14 @@ final class Markdown {
     private void append(SpannableStringBuilder out,Node n,int depth) {
         int start=out.length();
         if (n instanceof Text t) out.append(t.getLiteral());
-        else if (n instanceof SoftLineBreak || n instanceof HardLineBreak) out.append('\n');
+        else if (n instanceof Equation eq) {
+            ReplacementSpan math=eq.render(ui.getResources().getDisplayMetrics().scaledDensity*(eq.display?18:16),TEXT);
+            if (math==null) out.append(eq.source);
+            else {
+                out.append(eq.source.replace('\n',' '));
+                span(out,math,start);
+            }
+        } else if (n instanceof SoftLineBreak || n instanceof HardLineBreak) out.append('\n');
         else if (n instanceof HtmlInline h) out.append(h.getLiteral());
         else if (n instanceof HtmlBlock h) out.append(h.getLiteral());
         else if (n instanceof Code || n instanceof FencedCodeBlock || n instanceof IndentedCodeBlock) {

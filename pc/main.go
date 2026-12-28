@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"golang.org/x/sys/windows"
 	"io"
 	"os"
 	"os/exec"
@@ -32,6 +33,7 @@ type response struct {
 // our unpredictable namespace are consumed here. All events, including
 // approvals and requests for user input, still go to the original desktop.
 type broker struct {
+	light           *lightRuntime
 	paging          desktopHistory
 	residency       desktopResidency
 	desktopWrite    sync.Mutex
@@ -400,15 +402,19 @@ func (h *handshake) reply(line []byte) (bool, error) {
 }
 
 func run(real string, args []string, addr string) error {
-	cmd := exec.Command(real, args...)
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
-	cmd.Stderr = os.Stderr
+	command := func(program string) *exec.Cmd {
+		cmd := exec.Command(program, args...)
+		cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+		cmd.Stderr = os.Stderr
+		return cmd
+	}
 	// Do not recursively select CoDirex for a nested CLI.
 	os.Unsetenv("CODEX_CLI_PATH")
 	os.Unsetenv("DIRECT_REAL_CLI")
 	os.Unsetenv("DIRECT_BIND")
 	os.Unsetenv("DIRECT_STATUS")
 	os.Unsetenv("CODEX_ELECTRON_DEV_RELAUNCH_MARKER_PATH")
+	isDesktopLaunch := os.Getenv("CODIREX_SOURCE_VERSION") != ""
 	os.Unsetenv("CODIREX_SOURCE_VERSION")
 	os.Unsetenv("CODIREX_ADDRESS")
 	os.Unsetenv("CODIREX_PORT")
@@ -418,19 +424,36 @@ func run(real string, args []string, addr string) error {
 	disableHistory := os.Getenv("CODIREX_DESKTOP_HISTORY") == "off"
 	os.Unsetenv("CODIREX_DESKTOP_HISTORY")
 	if !slices.Contains(args, "app-server") || slices.Contains(args, "--listen") || addr == "" {
+		cmd := command(real)
 		cmd.Stdin = os.Stdin
 		cmd.Stdout = os.Stdout
 		return cmd.Run()
 	}
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		return err
+	// Only retry a failed OS launch. Once a child starts, never replay input.
+	disabled := os.Getenv("CODIREX_NATIVE_INDEX") == "off"
+	selected, reason := runtimeForServer(real)
+	var light *lightRuntime
+	launch := command(selected)
+	var signalHandle windows.Handle
+	if isDesktopLaunch && !disabled && indexedRuntime == "" && len(cacheLibrary) > 0 {
+		light = lightServer(real, args)
+		if light != nil {
+			launch = light.command()
+			signalHandle = cacheSignal(launch)
+			if signalHandle != 0 {
+				defer windows.CloseHandle(signalHandle)
+			}
+		} else {
+			reason = "cache_missing"
+		}
 	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return err
+	cmd, stdin, stdout, err := startRuntime(launch)
+	if err != nil && (selected != real || light != nil) {
+		light = nil
+		reason = "launch_failed"
+		cmd, stdin, stdout, err = startRuntime(command(real))
 	}
-	if err = cmd.Start(); err != nil {
+	if err != nil {
 		return err
 	}
 	b := newBroker(stdin)
@@ -441,6 +464,10 @@ func run(real string, args []string, addr string) error {
 	}
 	var init handshake
 	ctx, cancel := context.WithCancel(context.Background())
+	if light != nil {
+		light.ctx = ctx
+		b.light = light
+	}
 	defer cancel()
 	go func() {
 		defer stdin.Close()
@@ -454,6 +481,21 @@ func run(real string, args []string, addr string) error {
 		}
 	}()
 	err = lines(stdout, func(line []byte) error {
+		if light != nil && bytes.Contains(line, []byte("thread/closed")) {
+			var e struct {
+				Method string
+				Params struct{ ThreadID string }
+			}
+			if json.Unmarshal(line, &e) == nil && e.Method == "thread/closed" {
+				if ch, ok := light.closed.Load(e.Params.ThreadID); ok {
+					select {
+					case ch.(chan struct{}) <- struct{}{}:
+					default:
+					}
+					return nil
+				}
+			}
+		}
 		if b.consume(line) {
 			return nil
 		}
@@ -463,6 +505,18 @@ func run(real string, args []string, addr string) error {
 			report("CoDirex unavailable: " + failure.Error())
 		} else if ready {
 			b.projectionHome = localProjectionHome(line)
+			if light != nil {
+				if !cacheAttached(signalHandle) {
+					reason = "cache_unavailable"
+				} else if strings.EqualFold(light.home, cleanRoot(b.projectionHome)) {
+					close(light.ready)
+				} else {
+					reason = "cache_home"
+				}
+			}
+			if isDesktopLaunch && (indexedRuntime != "" || len(cacheLibrary) > 0 && !disabled) && editPipe != "" {
+				go sendIndexStatus(editPipe, reason)
+			}
 			if !disableHistory && b.projectionHome != "" {
 				b.paging.enable(b.projectionHome)
 			}

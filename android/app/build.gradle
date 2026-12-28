@@ -11,8 +11,8 @@ android {
         testInstrumentationRunner 'dev.direct.codex.StateCheck'
         minSdk 26
         targetSdk 36
-        versionCode 159
-        versionName '0.3.24'
+        versionCode 160
+        versionName '0.3.25'
     }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
@@ -21,6 +21,7 @@ android {
 }
 
 dependencies {
+    implementation 'ru.noties:jlatexmath-android:0.2.0'
     implementation 'androidx.core:core:1.13.1'
     implementation 'com.squareup.okhttp3:okhttp:4.12.0'
     implementation 'org.commonmark:commonmark:0.33.0'

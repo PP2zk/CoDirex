@@ -14,7 +14,10 @@ try {
     }
     windres --target=pe-x86-64 -i version.rc -O coff -o version_windows_amd64.syso
     if ($LASTEXITCODE) { throw 'Could not compile the Windows version resource.' }
-    go build -trimpath -ldflags="-s -w" -o $exe .
+    & "$PSScriptRoot\history-cache\build.ps1"
+    $flags = '-s -w'
+
+    go build -tags historycache -trimpath -ldflags "$flags" -o $exe .
     if ($LASTEXITCODE) { throw 'Could not build the Windows companion.' }
     $version = (Get-Item -LiteralPath $exe).VersionInfo.ProductVersion
     if (!$version) { throw 'Missing Windows version metadata.' }

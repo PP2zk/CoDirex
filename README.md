@@ -24,7 +24,9 @@ Start a task in the ChatGPT desktop app, step away, and approve a tool request f
 
 ## What changes on Windows?
 
-The companion also improves the desktop experience while your phone is disconnected. On compatible builds, long chats open with recent turns first and load older history as needed. The effort picker shows the levels each model offers, and encrypted reply suggestions can survive a desktop restart.
+Android renders inline and display math offline. Wide display equations scroll horizontally. Unsupported input stays readable as source.
+
+The companion also improves the desktop experience while your phone is disconnected. On compatible builds, long chats open with recent turns first and load older history as needed. The Windows companion uses the installed CLI with a [history directory cache](pc/history-cache/README.md) to speed up eligible long chat edits. The effort picker shows the levels each model offers, and encrypted reply suggestions can survive a desktop restart.
 
 CoDirex is an independent project unaffiliated with OpenAI. You need your own desktop installation and provider access. Provider requests, including title generation and dictation, can consume usage.
 
@@ -63,7 +65,7 @@ For new chats, **Computer default** follows the desktop account's saved local pe
 
 ## Build and test
 
-Prepare the [native helper build inputs](pc/skydive/README.md) first. On Windows x64, install Go 1.26, GNU windres for MinGW x64, Visual Studio MSBuild with Roslyn and the .NET Framework 4.x C# compiler with WPF and Windows PowerShell. Use Node.js for the JavaScript tests. See the [Android build instructions](android/README.md) for Gradle and SDK versions.
+Prepare the [native helper build inputs](pc/skydive/README.md) and [Detours source archive](pc/history-cache/README.md) first. On Windows x64, install Go 1.26, GNU windres for MinGW x64, Visual Studio MSBuild with Roslyn and the .NET Framework 4.x C# compiler with WPF and Windows PowerShell. Use Node.js for the JavaScript tests. See the [Android build instructions](android/README.md) for Gradle and SDK versions.
 
 ```powershell
 cd pc
