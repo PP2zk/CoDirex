@@ -157,6 +157,14 @@ func desktopAlias() string {
 }
 
 // Only the CoDirex-launched app inherits the two anonymous Chromium pipe ends.
+func desktopCommand(restart desktopRestart, pipe string) *exec.Cmd {
+	cmd := exec.Command(desktopAlias())
+	// Restart metadata is consumed by the launcher. The bridge gets its own marker.
+	cmd.Env = append(os.Environ(), "DIRECT_EDIT_PIPE="+pipe, "CODIREX_DESKTOP_BRIDGE=1")
+	restart.configure(cmd)
+	return cmd
+}
+
 func launchDesktop() error {
 	u, err := user.Current()
 	if err != nil {
@@ -174,9 +182,7 @@ func launchDesktop() error {
 	defer ln.Close()
 	restart := newRestart()
 	defer os.Remove(restart.marker)
-	cmd := exec.Command(desktopAlias())
-	cmd.Env = append(os.Environ(), "DIRECT_EDIT_PIPE="+pipe)
-	restart.configure(cmd)
+	cmd := desktopCommand(restart, pipe)
 	d, err := startPipedDesktop(cmd)
 	if err != nil {
 		return err

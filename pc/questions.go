@@ -281,7 +281,13 @@ func (b *broker) forwardDesktop(line []byte) error {
 			return b.toDesktop(object{"id": r.ID, "error": object{"code": -32600, "message": "The edited attachments changed. Check this conversation."}})
 		}
 	}
-	if l := b.light; l != nil && r.Method == "thread/revert" && uuid.MatchString(r.Params.BeforeTurnID) && uuid.MatchString(r.Params.ThreadID) {
+	if r.Method == "thread/revert" && (b.light == nil || !uuid.MatchString(r.Params.BeforeTurnID) || !uuid.MatchString(r.Params.ThreadID)) {
+		reason := "invalid_target"
+		if b.light == nil {
+			reason = "inactive"
+		}
+		(&historyTrace{reason: reason}).record("handoff", time.Now(), false)
+	} else if l := b.light; r.Method == "thread/revert" {
 		id := r.Params.ThreadID
 		l.editing.Store(id, true)
 		go b.handoff(line, r.ID, id)

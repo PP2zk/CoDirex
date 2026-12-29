@@ -31,6 +31,11 @@ desktop release. It never starts a turn. The desktop resumes the new path
 and receives the revert event and result before submitting the edited turn.
 
 Set `CODIREX_NATIVE_INDEX=off` before launching to disable both optimizations.
+The desktop passes a single-use bridge marker alongside its edit pipe.
+Clearing the source version during restart preparation does not disable the cache.
+In history.log, client=activation records initialization. Look for path=indexed
+after the CLI attaches and confirms the history root. Other paths identify an
+opt-out, an unmarked launch, or the failing initialization step.
 Check `%LOCALAPPDATA%\CoDirex\history.log` for `client=handoff`. A successful
 handoff logs `path=indexed`. If the outcome is uncertain, inspect the latest
 history before retrying. The bridge never retries a dispatched revert.

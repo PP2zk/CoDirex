@@ -96,7 +96,7 @@ func (h *rendererHealth) observe(feature, build, status string) {
 		build = "-"
 	}
 	switch status {
-	case "manifest", "desktop_changed", "runtime_missing_or_changed", "helper_missing_or_changed", "launch_failed",
+	case "cache_missing", "cache_unavailable", "cache_home", "manifest", "desktop_changed", "runtime_missing_or_changed", "helper_missing_or_changed", "launch_failed",
 		"ready", "picker-pending", "evaluation", "service", "entry", "import", "runtime", "exception",
 		"picker-cache", "picker-missing", "picker-api", "picker-labels", "audio-module", "audio-export", "permission-api",
 		"relay-unavailable", "activity-service", "activity-empty", "activity-pending", "activity-ambiguous", "activity-read",

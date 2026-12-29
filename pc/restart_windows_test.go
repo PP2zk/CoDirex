@@ -10,6 +10,34 @@ import (
 	"time"
 )
 
+func TestDesktopBridgeMarker(t *testing.T) {
+	t.Setenv("DIRECT_STATUS", filepath.Join(t.TempDir(), "startup.txt"))
+	t.Setenv("CODIREX_SOURCE_VERSION", "26.1212.2500.0")
+	t.Setenv("CODIREX_DESKTOP_BRIDGE", "")
+	t.Setenv("DIRECT_EDIT_PIPE", "")
+	t.Setenv("CODIREX_NATIVE_INDEX", "off")
+	if takeDesktopMarker() {
+		t.Fatal("version alone must not activate the bridge")
+	}
+	cmd := desktopCommand(newRestart(), "fixture-pipe")
+	for _, entry := range cmd.Environ() {
+		key, value, _ := strings.Cut(entry, "=")
+		switch key {
+		case "CODIREX_DESKTOP_BRIDGE", "CODIREX_SOURCE_VERSION", "DIRECT_EDIT_PIPE", "CODIREX_NATIVE_INDEX":
+			t.Setenv(key, value)
+		}
+	}
+	if os.Getenv("CODIREX_SOURCE_VERSION") != "" || os.Getenv("DIRECT_EDIT_PIPE") != "fixture-pipe" ||
+		os.Getenv("CODIREX_NATIVE_INDEX") != "off" || !takeDesktopMarker() || takeDesktopMarker() {
+		t.Fatal("desktop must consume restart metadata and pass a single-use bridge marker with opt-out intact")
+	}
+	t.Setenv("CODIREX_DESKTOP_BRIDGE", "1")
+	t.Setenv("DIRECT_EDIT_PIPE", "")
+	if takeDesktopMarker() {
+		t.Fatal("marker without desktop pipe")
+	}
+}
+
 func TestDesktopRestart(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("DIRECT_STATUS", filepath.Join(dir, "startup-unique.txt"))

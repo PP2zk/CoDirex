@@ -401,6 +401,12 @@ func (h *handshake) reply(line []byte) (bool, error) {
 	return true, nil
 }
 
+func takeDesktopMarker() bool {
+	marked := os.Getenv("CODIREX_DESKTOP_BRIDGE") == "1" && os.Getenv("DIRECT_EDIT_PIPE") != ""
+	os.Unsetenv("CODIREX_DESKTOP_BRIDGE")
+	return marked
+}
+
 func run(real string, args []string, addr string) error {
 	command := func(program string) *exec.Cmd {
 		cmd := exec.Command(program, args...)
@@ -414,7 +420,7 @@ func run(real string, args []string, addr string) error {
 	os.Unsetenv("DIRECT_BIND")
 	os.Unsetenv("DIRECT_STATUS")
 	os.Unsetenv("CODEX_ELECTRON_DEV_RELAUNCH_MARKER_PATH")
-	isDesktopLaunch := os.Getenv("CODIREX_SOURCE_VERSION") != ""
+	isDesktopLaunch := takeDesktopMarker()
 	os.Unsetenv("CODIREX_SOURCE_VERSION")
 	os.Unsetenv("CODIREX_ADDRESS")
 	os.Unsetenv("CODIREX_PORT")
@@ -431,7 +437,16 @@ func run(real string, args []string, addr string) error {
 	}
 	// Only retry a failed OS launch. Once a child starts, never replay input.
 	disabled := os.Getenv("CODIREX_NATIVE_INDEX") == "off"
+	activation := time.Now()
 	selected, reason := runtimeForServer(real)
+	switch {
+	case disabled:
+		reason = "disabled"
+	case !isDesktopLaunch:
+		reason = "outside_desktop"
+	case indexedRuntime == "" && len(cacheLibrary) == 0:
+		reason = "cache_missing"
+	}
 	var light *lightRuntime
 	launch := command(selected)
 	var signalHandle windows.Handle
@@ -454,6 +469,7 @@ func run(real string, args []string, addr string) error {
 		cmd, stdin, stdout, err = startRuntime(command(real))
 	}
 	if err != nil {
+		(&historyTrace{reason: "launch_failed"}).record("activation", activation, false)
 		return err
 	}
 	b := newBroker(stdin)
@@ -502,6 +518,7 @@ func run(real string, args []string, addr string) error {
 		b.residency.reply(line)
 		b.paging.reply(line)
 		if ready, failure := init.reply(line); failure != nil {
+			(&historyTrace{reason: "initialize_failed"}).record("activation", activation, false)
 			report("CoDirex unavailable: " + failure.Error())
 		} else if ready {
 			b.projectionHome = localProjectionHome(line)
@@ -514,7 +531,8 @@ func run(real string, args []string, addr string) error {
 					reason = "cache_home"
 				}
 			}
-			if isDesktopLaunch && (indexedRuntime != "" || len(cacheLibrary) > 0 && !disabled) && editPipe != "" {
+			(&historyTrace{reason: reason}).record("activation", activation, reason == "")
+			if isDesktopLaunch && !disabled && (indexedRuntime != "" || len(cacheLibrary) > 0) && editPipe != "" {
 				go sendIndexStatus(editPipe, reason)
 			}
 			if !disableHistory && b.projectionHome != "" {

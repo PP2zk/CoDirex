@@ -89,7 +89,7 @@ func (b *broker) handoff(line []byte, rpc json.RawMessage, id string) {
 	ctx, cancel := context.WithTimeout(l.ctx, 18*time.Second)
 	defer cancel()
 	start := time.Now()
-	reason := "ineligible"
+	reason := "parameters"
 	defer func() { (&historyTrace{reason: reason}).record("handoff", start, reason == "") }()
 	native := func() {
 		l.editing.Delete(id)
@@ -102,7 +102,11 @@ func (b *broker) handoff(line []byte, rpc json.RawMessage, id string) {
 		_ = b.toDesktop(object{"id": rpc, "error": object{"code": -32603, "message": "Could not verify the edit. Reopen the chat and check its history before retrying."}})
 	}
 	var req struct{ Params object }
-	if json.Unmarshal(line, &req) != nil || len(req.Params) != 2 || !l.eligible(id) {
+	if json.Unmarshal(line, &req) != nil || len(req.Params) != 2 {
+		native()
+		return
+	}
+	if reason = l.ineligibleReason(id); reason != "" {
 		native()
 		return
 	}

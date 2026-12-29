@@ -232,22 +232,31 @@ func (l *lightRuntime) leaf(id string) string {
 	return path
 }
 
-func (l *lightRuntime) eligible(id string) bool {
+func (l *lightRuntime) ineligibleReason(id string) string {
 	select {
 	case <-l.ready:
 	default:
-		return false
+		return "not_ready"
 	}
 	path := l.leaf(id)
 	if path == "" {
-		return false
+		return "leaf"
 	}
 	h, ok := readAncestor(path)
-	return ok && h.Payload.ID == id && h.Payload.Mode == "paginated" && h.Payload.Base.ID != "" && h.Payload.Base.Floor >= 1000
+	if !ok || h.Payload.ID != id {
+		return "metadata"
+	}
+	if h.Payload.Mode != "paginated" || h.Payload.Base.ID == "" {
+		return "not_paginated"
+	}
+	if h.Payload.Base.Floor < 1000 {
+		return "short_history"
+	}
+	return ""
 }
 
 func (l *lightRuntime) resumeOptions(line []byte, id string) []byte {
-	if !l.eligible(id) {
+	if l.ineligibleReason(id) != "" {
 		return line
 	}
 	var msg map[string]json.RawMessage
