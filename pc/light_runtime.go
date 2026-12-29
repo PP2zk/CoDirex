@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 
 	"github.com/klauspost/compress/zstd"
 )
@@ -29,7 +30,9 @@ type lightRuntime struct {
 	editing            sync.Map
 }
 
-func cacheFiles() string {
+func cacheFiles(t *activationTiming) string {
+	begin := time.Now()
+	defer func() { t.prepare = time.Since(begin) }()
 	if len(cacheLauncher) == 0 {
 		return ""
 	}
@@ -43,28 +46,46 @@ func cacheFiles() string {
 	}
 	for name, data := range map[string][]byte{"history.dll": cacheLibrary, "history.exe": cacheLauncher, "LICENSE.md": cacheLicense} {
 		p := filepath.Join(dir, name)
+		check := time.Now()
 		hash := fmt.Sprintf("%x", sha256.Sum256(data))
-		if fileMatches(p, hash) {
+		matched := fileMatches(p, hash)
+		t.verify += time.Since(check)
+		if matched {
 			continue
 		}
-		if _, err := os.Lstat(p); !os.IsNotExist(err) {
+		staging := time.Now()
+		t.staged++
+		ok := stageHistoryFile(dir, p, data)
+		t.stage += time.Since(staging)
+		if !ok {
 			return ""
 		}
-		f, err := os.CreateTemp(dir, "stage-")
-		if err != nil {
-			return ""
-		}
-		defer os.Remove(f.Name())
-		_, err = f.Write(data)
-		if f.Close() != nil || err != nil {
-			return ""
-		}
-		os.Rename(f.Name(), p)
-		if !fileMatches(p, hash) {
+		check = time.Now()
+		matched = fileMatches(p, hash)
+		t.verify += time.Since(check)
+		if !matched {
 			return ""
 		}
 	}
 	return filepath.Join(dir, "history.exe")
+}
+
+func stageHistoryFile(dir, p string, data []byte) bool {
+	if _, err := os.Lstat(p); !os.IsNotExist(err) {
+		return false
+	}
+	f, err := os.CreateTemp(dir, "stage-")
+	if err != nil {
+		return false
+	}
+	defer os.Remove(f.Name())
+	_, err = f.Write(data)
+	if f.Close() != nil || err != nil {
+		return false
+	}
+	// A concurrent launcher may have won. The caller verifies the final bytes.
+	os.Rename(f.Name(), p)
+	return true
 }
 func stdioServer(args []string) bool {
 	for len(args) >= 2 && (args[0] == "-c" || args[0] == "--config") {
@@ -81,7 +102,7 @@ func stdioServer(args []string) bool {
 	return true
 }
 
-func lightServer(real string, args []string) *lightRuntime {
+func lightServer(real string, args []string, t *activationTiming) *lightRuntime {
 	if !stdioServer(args) || !filepath.IsAbs(real) || !strings.EqualFold(filepath.Base(real), "codex.exe") {
 		return nil
 	}
@@ -97,7 +118,7 @@ func lightServer(real string, args []string) *lightRuntime {
 	if !localDrive(home) || len(home) > 235 {
 		return nil
 	}
-	launch := cacheFiles()
+	launch := cacheFiles(t)
 	if launch == "" {
 		return nil
 	}

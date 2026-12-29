@@ -36,6 +36,12 @@ Clearing the source version during restart preparation does not disable the cach
 In history.log, client=activation records initialization. Look for path=indexed
 after the CLI attaches and confirms the history root. Other paths identify an
 opt-out, an unmarked launch, or the failing initialization step.
+On activation, `prepare_ms` includes helper staging attempts (`stage_ms`,
+`staged_files`) and hash checks (`verify_ms`). A reused cache skips staging.
+`start_ms` measures the first process start, and `fallback_start_ms` measures
+a second attempt only if the OS rejected the first launch. `initialize_ms`
+runs from successful launch to the matching CLI reply, including any wait
+for the desktop request. Durations are truncated to whole milliseconds.
 Check `%LOCALAPPDATA%\CoDirex\history.log` for `client=handoff`. A successful
 handoff logs `path=indexed`. If the outcome is uncertain, inspect the latest
 history before retrying. The bridge never retries a dispatched revert.

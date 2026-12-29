@@ -438,6 +438,7 @@ func run(real string, args []string, addr string) error {
 	// Only retry a failed OS launch. Once a child starts, never replay input.
 	disabled := os.Getenv("CODIREX_NATIVE_INDEX") == "off"
 	activation := time.Now()
+	var timing activationTiming
 	selected, reason := runtimeForServer(real)
 	switch {
 	case disabled:
@@ -451,7 +452,7 @@ func run(real string, args []string, addr string) error {
 	launch := command(selected)
 	var signalHandle windows.Handle
 	if isDesktopLaunch && !disabled && indexedRuntime == "" && len(cacheLibrary) > 0 {
-		light = lightServer(real, args)
+		light = lightServer(real, args, &timing)
 		if light != nil {
 			launch = light.command()
 			signalHandle = cacheSignal(launch)
@@ -462,16 +463,17 @@ func run(real string, args []string, addr string) error {
 			reason = "cache_missing"
 		}
 	}
-	cmd, stdin, stdout, err := startRuntime(launch)
+	cmd, stdin, stdout, err := startRuntimeTimed(launch, &timing.start)
 	if err != nil && (selected != real || light != nil) {
 		light = nil
 		reason = "launch_failed"
-		cmd, stdin, stdout, err = startRuntime(command(real))
+		cmd, stdin, stdout, err = startRuntimeTimed(command(real), &timing.fallback)
 	}
 	if err != nil {
-		(&historyTrace{reason: "launch_failed"}).record("activation", activation, false)
+		(&historyTrace{reason: "launch_failed", activation: &timing}).record("activation", activation, false)
 		return err
 	}
+	initStart := time.Now()
 	b := newBroker(stdin)
 	b.desktop = os.Stdout
 	b.suggestions = newSuggestionStore(editPipe)
@@ -518,9 +520,11 @@ func run(real string, args []string, addr string) error {
 		b.residency.reply(line)
 		b.paging.reply(line)
 		if ready, failure := init.reply(line); failure != nil {
-			(&historyTrace{reason: "initialize_failed"}).record("activation", activation, false)
+			timing.initialize = time.Since(initStart)
+			(&historyTrace{reason: "initialize_failed", activation: &timing}).record("activation", activation, false)
 			report("CoDirex unavailable: " + failure.Error())
 		} else if ready {
+			timing.initialize = time.Since(initStart)
 			b.projectionHome = localProjectionHome(line)
 			if light != nil {
 				if !cacheAttached(signalHandle) {
@@ -531,7 +535,7 @@ func run(real string, args []string, addr string) error {
 					reason = "cache_home"
 				}
 			}
-			(&historyTrace{reason: reason}).record("activation", activation, reason == "")
+			(&historyTrace{reason: reason, activation: &timing}).record("activation", activation, reason == "")
 			if isDesktopLaunch && !disabled && (indexedRuntime != "" || len(cacheLibrary) > 0) && editPipe != "" {
 				go sendIndexStatus(editPipe, reason)
 			}

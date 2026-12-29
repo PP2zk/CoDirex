@@ -116,6 +116,9 @@ func runtimeForServer(real string) (string, string) {
 }
 
 func startRuntime(cmd *exec.Cmd) (*exec.Cmd, io.WriteCloser, io.ReadCloser, error) {
+	return startRuntimeTimed(cmd, nil)
+}
+func startRuntimeTimed(cmd *exec.Cmd, elapsed *time.Duration) (*exec.Cmd, io.WriteCloser, io.ReadCloser, error) {
 	in, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, nil, nil, err
@@ -125,7 +128,12 @@ func startRuntime(cmd *exec.Cmd) (*exec.Cmd, io.WriteCloser, io.ReadCloser, erro
 		in.Close()
 		return nil, nil, nil, err
 	}
-	if err = cmd.Start(); err != nil {
+	start := time.Now()
+	err = cmd.Start()
+	if elapsed != nil {
+		*elapsed = time.Since(start)
+	}
+	if err != nil {
 		in.Close()
 		out.Close()
 		return nil, nil, nil, err
