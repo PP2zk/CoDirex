@@ -4,6 +4,11 @@ import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.text.style.ReplacementSpan;
 import org.commonmark.node.CustomNode;
+import org.commonmark.node.Paragraph;
+import org.commonmark.parser.InlineParser;
+import org.commonmark.parser.SourceLine;
+import org.commonmark.parser.SourceLines;
+import org.commonmark.parser.block.*;
 import org.commonmark.parser.beta.*;
 import java.util.Arrays;
 import java.util.HashSet;
@@ -25,6 +30,58 @@ final class Equation extends CustomNode {
         this.display=display;
     }
 
+    // Block parsing precedes inline math. Keep a standalone "=" (or a list
+    // marker) inside a complete display instead of starting a Markdown block.
+    private static final int LIMIT=2048;
+    static final class Blocks implements BlockParserFactory {
+        private final String source;
+        Blocks(String source) { this.source=source; }
+
+        @Override public BlockStart tryStart(ParserState state,MatchedBlockParser parent) {
+            if (state.getIndent()>=4) return BlockStart.none();
+            SourceLine line=state.getLine();
+            int index=state.getNextNonSpaceIndex();
+            CharSequence content=line.getContent();
+            if (index+2>content.length()) return BlockStart.none();
+            char first=content.charAt(index);
+            if (first!='\\' && first!='$') return BlockStart.none();
+            String open=content.subSequence(index,content.length()).toString().trim();
+            if (!open.equals("\\[") && !open.equals("$$")) return BlockStart.none();
+            String close=open.equals("$$")?"$$":"\\]";
+            int from=line.getSourceSpan().getInputIndex()+content.length();
+            // Bounded lookahead leaves unfinished streamed replies to CommonMark.
+            String ahead=source.substring(from,Math.min(source.length(),from+LIMIT+2));
+            int end=ahead.indexOf(close);
+            if (end<0 || end>=LIMIT) return BlockStart.none();
+            String body=ahead.substring(0,end);
+            if (body.trim().isEmpty() || body.contains("`") || body.contains("~~~") ||
+                body.contains(open) || !body.substring(body.lastIndexOf('\n')+1).trim().isEmpty())
+                return BlockStart.none();
+            int after=from+end+close.length();
+            while (after<source.length() && (source.charAt(after)==' ' || source.charAt(after)=='\t')) after++;
+            if (after<source.length() && source.charAt(after)!='\r' && source.charAt(after)!='\n')
+                return BlockStart.none();
+            return BlockStart.of(new Display(close)).atIndex(index);
+        }
+    }
+
+    private static final class Display extends AbstractBlockParser {
+        private final Paragraph block=new Paragraph();
+        private final SourceLines lines=SourceLines.empty();
+        private final String close;
+        Display(String close) { this.close=close; }
+        @Override public Paragraph getBlock() { return block; }
+        @Override public BlockContinue tryContinue(ParserState state) {
+            if (state.getLine().getContent().toString().trim().equals(close)) {
+                lines.addLine(SourceLine.of(close,null));
+                return BlockContinue.finished();
+            }
+            return BlockContinue.atIndex(state.getIndex());
+        }
+        @Override public void addLine(SourceLine line) { lines.addLine(line); }
+        @Override public void parseInlines(InlineParser parser) { parser.parse(lines,block); }
+    }
+
     static final class Factory implements InlineContentParserFactory {
         public Set<Character> getTriggerCharacters() { return new HashSet<>(Arrays.asList('\\','$')); }
         public InlineContentParser create() { return state->parse(state.scanner()); }
@@ -40,7 +97,7 @@ final class Equation extends CustomNode {
         else return ParsedInline.none();
         boolean display=close.equals("\\]") || close.equals("$$");
         Position body=s.position();
-        for (int i=0;i<2048 && s.hasNext();i++) {
+        for (int i=0;i<LIMIT && s.hasNext();i++) {
             Position end=s.position();
             if (s.next(close)) {
                 String raw=s.getSource(body,end).getContent();

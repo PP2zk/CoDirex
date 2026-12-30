@@ -40,6 +40,23 @@ final class MathCheck {
                 if (formulas(extended)!=4) throw new AssertionError("Extended formulas "+formulas(extended));
                 if (formulas(row)!=5) throw new AssertionError("Expected 5 formulas, got "+formulas(row));
                 row.addView(extended);
+                String gradient="\\[\n\\nabla_\\theta\\log P_\\theta(y\\mid t)\n=\n"+
+                    "\\mathbb E\\left[\n\\nabla_\\theta\\log P_\\theta(x\\mid t)\n\\mid y,t\n\\right]\n\\]";
+                LinearLayout display=ui.box(false);
+                md.render(display,"Given \\(x\\) and \\(y\\).\n\n"+
+                    gradient+"\n\nFollowing paragraph.");
+                if (formulas(display)!=3 || !(display.getChildAt(2) instanceof HorizontalScrollView))
+                    throw new AssertionError("Split gradient, spans "+formulas(display));
+                row.addView(display);
+                LinearLayout dollars=ui.box(false);
+                md.render(dollars,"$$\nx\n=\ny\n$$\n\n$$\na\n+\nb\n$$");
+                if (formulas(dollars)!=2) throw new AssertionError("Split dollar math");
+                LinearLayout literal=ui.box(false);
+                md.render(literal,"~~~\n"+gradient+"\n~~~\n\n\\[\nunfinished\n\nTitle\n====");
+                TextView last=(TextView)literal.getChildAt(literal.getChildCount()-1);
+                if (formulas(literal)!=0 || !last.getText().toString().endsWith("Title") ||
+                    !last.getText().toString().contains("unfinished"))
+                    throw new AssertionError("Code, unfinished math or heading changed");
                 row.measure(View.MeasureSpec.makeMeasureSpec(ui.dp(370),View.MeasureSpec.EXACTLY),0);
                 row.layout(0,0,row.getMeasuredWidth(),row.getMeasuredHeight());
                 Bitmap out=Bitmap.createBitmap(row.getWidth(),row.getHeight(),Bitmap.Config.ARGB_8888);

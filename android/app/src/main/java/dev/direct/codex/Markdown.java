@@ -18,6 +18,7 @@ import org.commonmark.ext.gfm.tables.TableHead;
 import org.commonmark.ext.gfm.tables.TablesExtension;
 import org.commonmark.node.*;
 import org.commonmark.parser.Parser;
+import org.commonmark.parser.IncludeSourceSpans;
 
 import java.util.Collections;
 
@@ -26,12 +27,20 @@ import static dev.direct.codex.Ui.*;
 /** Render untrusted replies as native, selectable text. No WebView or remote resources. */
 final class Markdown {
     private final Ui ui;
-    private final Parser parser=Parser.builder()
-        .customInlineContentParserFactory(new Equation.Factory())
-        .extensions(Collections.singletonList(TablesExtension.create())).build();
+    private static Parser.Builder builder() {
+        return Parser.builder().customInlineContentParserFactory(new Equation.Factory())
+            .extensions(Collections.singletonList(TablesExtension.create()));
+    }
+
+    private final Parser parser=builder().build();
     private final LruCache<String,Node> documents=new LruCache<>(256*1024) {
         @Override protected int sizeOf(String source, Node node) { return source.length()+128; }
-        @Override protected Node create(String source) { return parser.parse(source); }
+        @Override protected Node create(String source) {
+            if (source.indexOf('\n')>=0 && (source.contains("\\[") || source.contains("$$")))
+                return builder().includeSourceSpans(IncludeSourceSpans.BLOCKS)
+                    .customBlockParserFactory(new Equation.Blocks(source)).build().parse(source);
+            return parser.parse(source);
+        }
     };
 
     Markdown(Ui ui) { this.ui=ui; }
