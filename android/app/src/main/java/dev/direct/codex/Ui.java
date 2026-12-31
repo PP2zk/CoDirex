@@ -13,6 +13,13 @@ abstract class Ui extends Activity {
         GREEN = 0xff076454, PALE = 0xffdeeee8, LINE = 0xffdfe5e1, RED = 0xffa8302b, FAINT = 0xfff0f2ef;
     static final int FULL = ViewGroup.LayoutParams.MATCH_PARENT, WRAP = ViewGroup.LayoutParams.WRAP_CONTENT;
     LinearLayout root;
+    final Diagrams diagrams=new Diagrams(this);
+
+    @Override protected void onDestroy() {
+        diagrams.close();
+        super.onDestroy();
+    }
+
     final FileActions documents=new FileActions(this);
 
     int dp(int size) { return Math.round(getResources().getDisplayMetrics().density * size); }

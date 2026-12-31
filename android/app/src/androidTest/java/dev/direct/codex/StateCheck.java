@@ -8,10 +8,11 @@ import android.os.Bundle;
 // Opt-in Android Keystore and pairing lifecycle check on a disposable emulator.
 public final class StateCheck extends Instrumentation {
     private boolean math,requests,preview,cache,reads,questions;
-    private String fixture,handoff,uploads,heartbeat,send,edit;
+    private String mermaid,fixture,handoff,uploads,heartbeat,send,edit;
     private Bundle timing;
     @Override public void onCreate(Bundle args) {
         super.onCreate(args);
+        mermaid=args.getString("mermaid");
         math="yes".equals(args.getString("math"));
         requests="yes".equals(args.getString("requests"));
         questions="yes".equals(args.getString("questions"));
@@ -32,6 +33,11 @@ public final class StateCheck extends Instrumentation {
     @Override public void onStart() {
         Bundle result=new Bundle();
         try {
+            if (mermaid!=null) {
+                result.putString("checks",DiagramCheck.run(this,mermaid));
+                finish(Activity.RESULT_OK,result);
+                return;
+            }
             if (math) {
                 MathCheck.run(this);
                 result.putString("checks","Math passed");

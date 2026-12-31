@@ -24,7 +24,7 @@ import java.util.Collections;
 
 import static dev.direct.codex.Ui.*;
 
-/** Render untrusted replies as native, selectable text. No WebView or remote resources. */
+/** Render untrusted replies as native, selectable text. Mermaid previews are offline bitmaps. */
 final class Markdown {
     private final Ui ui;
     private static Parser.Builder builder() {
@@ -202,7 +202,43 @@ final class Markdown {
         TextView code=text(content,14,0xfff2faf6);
         code.setPadding(0,0,ui.dp(10),0);
         code.setTypeface(Typeface.MONOSPACE);
-        ui.fill(box,new HorizontalScrollView(ui)).addView(code,WRAP,WRAP);
+        HorizontalScrollView source=ui.fill(box,new HorizontalScrollView(ui));
+        source.addView(code,WRAP,WRAP);
+        if (!(n instanceof FencedCodeBlock fence) || fence.getClosingFenceLength()==null ||
+            !"mermaid".equalsIgnoreCase(language.trim()) || content.isEmpty() || content.length()>50000) return;
+
+        ImageView preview=ui.fill(box,new ImageView(ui));
+        preview.setAdjustViewBounds(true);
+        preview.setMaxHeight(ui.dp(480));
+        preview.setContentDescription("Open Mermaid diagram");
+        preview.setBackground(ui.shape(WHITE,8,0));
+        ui.padding(preview,6,6);
+        source.setVisibility(View.GONE);
+        preview.setVisibility(View.GONE);
+        TextView loading=ui.fill(box,ui.single("Rendering diagram…",13,0xffa6d5cb,false));
+        ui.padding(loading,0,16);
+        TextView toggle=ui.single("Code",13,0xffa6d5cb,true);
+        ui.padding(toggle,10,10);
+        toggle.setVisibility(View.GONE);
+        header.addView(toggle,1);
+        ui.clickable(toggle,0,8,()->{
+            boolean diagram=preview.getVisibility()!=View.VISIBLE;
+            preview.setVisibility(diagram?View.VISIBLE:View.GONE);
+            source.setVisibility(diagram?View.GONE:View.VISIBLE);
+            toggle.setText(diagram?"Code":"Diagram");
+        });
+        ui.diagrams.request(box,content,bitmap->{
+            loading.setVisibility(View.GONE);
+            if (bitmap==null) {
+                source.setVisibility(View.VISIBLE);
+                return;
+            }
+            preview.setImageBitmap(bitmap);
+            preview.setOnClickListener(v->PhotoViewer.open(ui,"Mermaid",false,bitmap,Runnable::run,()->bitmap));
+            box.setPadding(ui.dp(10),0,ui.dp(10),ui.dp(10));
+            toggle.setVisibility(View.VISIBLE);
+            preview.setVisibility(View.VISIBLE);
+        });
     }
 
     private void table(LinearLayout wrap,Node block,Consumer<String> open) {
