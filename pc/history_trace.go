@@ -10,6 +10,7 @@ import (
 
 // Trace only fixed reason codes and timings. Never log request data or paths.
 type historyTrace struct {
+	emptyHead    *emptyHeadWatch
 	activation   *activationTiming
 	reason       string
 	retried      string

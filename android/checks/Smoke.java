@@ -38,6 +38,20 @@ public final class Smoke {
     }
 
     static void checkPager() throws Exception {
+        TurnPager opening=new TurnPager();
+        JSONObject empty=slice(2,"").put("messages",new org.json.JSONArray()).put("sliceStatus","inProgress");
+        if (!opening.latest(empty,true) || !"before2".equals(opening.cursor) || !opening.append(slice(1,"prior")))
+            throw new AssertionError("empty head blocked previous turn");
+        java.util.LinkedHashMap<String,JSONObject> visible=new java.util.LinkedHashMap<>();
+        opening.collect(visible);
+        if (visible.size()!=1 || !visible.containsKey("m1") || opening.latest(slice(2,"first"),false))
+            throw new AssertionError("first item reset older pages");
+        opening.latest(slice(2,"first"),false);
+        visible.clear();
+        opening.collect(visible);
+        if (!new java.util.ArrayList<>(visible.keySet()).equals(java.util.List.of("m1","m2")))
+            throw new AssertionError("empty head reconciliation");
+
         TurnPager pager=new TurnPager();
         JSONObject full=slice(16,"live");
         full.getJSONArray("messages").put(new JSONObject().put("id","tail"));

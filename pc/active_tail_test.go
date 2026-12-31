@@ -165,3 +165,16 @@ func TestLongCommandsAcrossHistoryReads(t *testing.T) {
 	a.clear("chat")
 	check(nil)
 }
+
+func TestEmptyHeadDoesNotReplaceObservedItems(t *testing.T) {
+	var a activeTail
+	a.observe("chat", "turn", true, []byte(`{"params":{"turnId":"turn","item":{"id":"first","type":"userMessage"}}}`))
+	for range 2 {
+		if rows, why := a.merge("chat", "turn", []entry{}); rows != nil || why != "empty_head_conflict" {
+			t.Fatal(rows, why)
+		}
+		if rows, why := a.merge("chat", "turn", []entry{{Item: item{ID: "first", Type: "userMessage"}}}); len(rows) != 1 || why != "" {
+			t.Fatal(rows, why)
+		}
+	}
+}

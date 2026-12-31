@@ -259,6 +259,75 @@ func TestProjectionBoundaries(t *testing.T) {
 		if ok, _ := resumedTask(home, path, leaf, next); ok {
 			t.Fatal("crossed user input")
 		}
+		t.Run("verified empty active head", func(t *testing.T) {
+			exec("DELETE FROM thread_items WHERE item_id IN ('cmd','end'); UPDATE thread_turns SET status='inProgress',completed_at=NULL,rollout_end_ordinal=NULL,rollout_end_byte_offset=NULL,final_agent_item_id=NULL WHERE turn_id='" + next + "'")
+			start := fmt.Sprintf(`{"ordinal":29,"type":"event_msg","payload":{"type":"task_started","turn_id":"%[1]s","root_turn_id":"%[1]s","turn_attribution":{"turn_id":"%[1]s","root_turn_id":"%[1]s","turn_trigger":null}}}`, next) + "\n"
+			contextLine := fmt.Sprintf(`{"ordinal":30,"type":"turn_context","payload":{"turn_id":"%s"}}`, next) + "\n"
+			write := func(body string) {
+				data := append(bytes.Clone(raw), body...)
+				if err := os.WriteFile(path, data, 0600); err != nil {
+					t.Fatal(err)
+				}
+				exec(fmt.Sprintf("UPDATE thread_history_projection_state SET next_rollout_byte_offset=%d,items_revision_byte_offset=%d,next_rollout_ordinal=%d", len(data), len(data), 29+strings.Count(body, "\n")))
+			}
+			head := turn{ID: next, RootTurnID: next, Status: "inProgress"}
+			check := func(want bool) {
+				t.Helper()
+				rows := projectedItems(context.Background(), home, live, head)
+				if (rows != nil) != want || len(rows) != 0 {
+					t.Fatalf("empty=%v want %v", rows != nil, want)
+				}
+			}
+			write(start)
+			check(true)
+			metadata := `{"ordinal":30,"type":"response_item","payload":{"type":"message","role":"developer"}}` + "\n" +
+				`{"ordinal":31,"type":"world_state","payload":{"full":true,"state":{}}}` + "\n"
+			write(start + metadata + strings.Replace(contextLine, "30", "32", 1))
+			check(true)
+			for _, bad := range []string{
+				strings.Replace(start, next, id, 1),
+				start + strings.Replace(contextLine, next, id, 1),
+				start + strings.Replace(contextLine, "30", "32", 1),
+				start + strings.Replace(metadata, "developer", "user", 1),
+				start + `{"ordinal":30,"type":"unknown"}` + "\n",
+				start + "{",
+			} {
+				write(bad)
+				check(false)
+			}
+			write(start + contextLine)
+			check(true)
+			exec("UPDATE thread_history_projection_state SET items_revision_byte_offset=1")
+			check(false)
+			write(start + contextLine)
+			exec("INSERT INTO thread_history_projection_state VALUES('other',1,1,2); INSERT INTO thread_items VALUES('other','" + next + "','{}','elsewhere',1,1,1,1,'agentMessage')")
+			check(false)
+			exec("DELETE FROM thread_items WHERE thread_id='other'; DELETE FROM thread_history_projection_state WHERE thread_id='other'")
+			b := &leafReplay{th: live, tr: head}
+			b.b = newBroker(b)
+			svc := &service{rpc: b.b, projectionHome: home}
+			ws := openFeed(t, svc, live.ID)
+			defer ws.CloseNow()
+			first := readFeed(t, ws)
+			if first["turnId"] != next || first["status"] != "active" || len(first["messages"].([]any)) != 0 || first["verifiedEmptyHead"] != nil {
+				t.Fatal(first)
+			}
+			// Simulate a missed notification. The socket must recover without a new subscription.
+			write(start + contextLine + `{"ordinal":31,"type":"event_msg","payload":{"type":"item_completed"}}` + "\n")
+			exec("UPDATE thread_turns SET first_user_item_id='fresh' WHERE turn_id='" + next + "'; INSERT INTO thread_items VALUES('" + leaf + "','" + next + `','{"type":"userMessage","id":"fresh","content":[{"type":"text","text":"sent"}]}','fresh',1,2,31,31,'userMessage')`)
+			rows := readFeed(t, ws)["messages"].([]any)
+			if len(rows) != 1 || rows[0].(object)["id"] != "fresh" {
+				t.Fatal(rows)
+			}
+			ws.CloseNow()
+			reconnect := openFeed(t, svc, live.ID)
+			rows = readFeed(t, reconnect)["messages"].([]any)
+			if len(rows) != 1 || rows[0].(object)["id"] != "fresh" {
+				t.Fatal("reconnect lost or duplicated the opener")
+			}
+
+		})
+
 	})
 	t.Run("desktop inherited history", func(t *testing.T) {
 		const parent = "00000000-0000-7000-8000-000000000001"

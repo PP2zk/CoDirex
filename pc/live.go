@@ -2,12 +2,25 @@ package main
 
 import (
 	"context"
+	"os"
 	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
 )
+
+// Poll only file metadata while waiting for the first persisted item.
+// A change schedules a normal authorized snapshot, never a direct UI update.
+type emptyHeadWatch struct {
+	path   string
+	before os.FileInfo
+}
+
+func (w *emptyHeadWatch) unchanged() bool {
+	after, err := os.Stat(w.path)
+	return err == nil && os.SameFile(w.before, after) && w.before.Size() == after.Size() && w.before.ModTime().Equal(after.ModTime())
+}
 
 // A slow reader needs only the latest snapshot and latest cumulative text.
 // Never enqueue unbounded token streams on the desktop stdout reader.
@@ -97,6 +110,15 @@ func (a api) liveSocket(parent context.Context, c *websocket.Conn, b *broker, to
 		}
 	}()
 	var head string
+	var emptyCheck <-chan time.Time
+	emptyAttempts := 0
+	var waiting *emptyHeadWatch
+	scheduleCheck := func() {
+		if waiting != nil && emptyCheck == nil && emptyAttempts < 14 {
+			emptyCheck = time.After(750 * time.Millisecond)
+			emptyAttempts++
+		}
+	}
 	var sent partial
 	for {
 		var frame object
@@ -132,6 +154,15 @@ func (a api) liveSocket(parent context.Context, c *websocket.Conn, b *broker, to
 					sent = p
 					frame = object{"partial": p.message(), "turn": head}
 				}
+			}
+		case <-emptyCheck:
+			emptyCheck = nil
+			if waiting != nil && waiting.unchanged() {
+				scheduleCheck()
+				continue
+			}
+			if snapshot == nil {
+				snapshot = time.After(0)
 			}
 		case <-settled:
 			settled = nil
@@ -173,6 +204,15 @@ func (a api) liveSocket(parent context.Context, c *websocket.Conn, b *broker, to
 			} else {
 				sent = partial{}
 				next, _ := page["headId"].(string)
+				// Item events still take the normal fast path. Backstop a missed
+				// first event without polling an idle connection indefinitely.
+				waiting, _ = page["verifiedEmptyHead"].(*emptyHeadWatch)
+				delete(page, "verifiedEmptyHead")
+				if head != next || waiting == nil {
+					emptyAttempts = 0
+					emptyCheck = nil
+				}
+				scheduleCheck()
 				if head != next && a.questionPipe != "" {
 					if stopLabels != nil {
 						stopLabels()

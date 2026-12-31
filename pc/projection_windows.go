@@ -233,25 +233,25 @@ func readSegment(ctx context.Context, home, path, owner, leaf string, tr turn, t
 	}
 	// Preparing the indexed query checks required tables, columns and index.
 	// Check migration completion in the same snapshot, allowing additive upgrades.
-	sql := fmt.Sprintf(`SELECT i.item_json,i.started_at_ms,i.completed_at_ms,i.item_id,i.rollout_ordinal,
- (SELECT first_user_item_id IS NULL FROM thread_turns x WHERE x.thread_id=i.thread_id AND x.turn_id=i.turn_id)
- FROM thread_items i INDEXED BY idx_thread_items_by_turn_page
- WHERE i.thread_id='%[1]s' AND i.turn_id='%[2]s'
- AND EXISTS (SELECT 1 FROM _sqlx_migrations)
+	guard := fmt.Sprintf(` AND EXISTS (SELECT 1 FROM _sqlx_migrations)
  AND NOT EXISTS (SELECT 1 FROM _sqlx_migrations WHERE success IS NOT 1)
  AND EXISTS (SELECT 1 FROM thread_turns t JOIN thread_history_projection_state p USING(thread_id)
  WHERE t.thread_id='%[1]s' AND t.turn_id='%[2]s' AND t.root_turn_id=t.turn_id
- AND %[3]s AND t.rollout_ordinal>%[5]d
+ AND %[3]s AND t.rollout_ordinal>%[4]d
  AND (t.first_user_item_id IS NULL OR EXISTS (SELECT 1 FROM thread_items u WHERE u.thread_id=t.thread_id AND u.turn_id=t.turn_id AND u.item_id=t.first_user_item_id))
  AND (t.final_agent_item_id IS NULL OR EXISTS (SELECT 1 FROM thread_items a WHERE a.thread_id=t.thread_id AND a.turn_id=t.turn_id AND a.item_id=t.final_agent_item_id))
- AND p.next_rollout_byte_offset=%[6]d AND p.items_revision_byte_offset=%[6]d
+ AND p.next_rollout_byte_offset=%[5]d AND p.items_revision_byte_offset=%[5]d
  AND NOT EXISTS (SELECT 1 FROM thread_items j WHERE j.thread_id=t.thread_id AND j.turn_id=t.turn_id
  AND (typeof(j.rollout_ordinal)<>'integer' OR typeof(j.updated_at_ordinal)<>'integer'
  OR j.rollout_ordinal<t.rollout_ordinal OR j.rollout_ordinal>=p.next_rollout_ordinal OR j.updated_at_ordinal>=p.next_rollout_ordinal)))
  AND NOT EXISTS (SELECT 1 FROM thread_history_projection_state s WHERE s.thread_id<>'%[1]s'
  AND (EXISTS (SELECT 1 FROM thread_turns a WHERE a.thread_id=s.thread_id AND a.turn_id='%[2]s')
- OR EXISTS (SELECT 1 FROM thread_items b WHERE b.thread_id=s.thread_id AND b.turn_id='%[2]s')))
- %[7]s ORDER BY i.rollout_ordinal %[4]s`, leaf, tr.ID, predicate, order, meta.Payload.Base.Floor, before.Size(), boundary)
+ OR EXISTS (SELECT 1 FROM thread_items b WHERE b.thread_id=s.thread_id AND b.turn_id='%[2]s')))`, leaf, tr.ID, predicate, meta.Payload.Base.Floor, before.Size())
+	sql := fmt.Sprintf(`SELECT i.item_json,i.started_at_ms,i.completed_at_ms,i.item_id,i.rollout_ordinal,
+ (SELECT first_user_item_id IS NULL FROM thread_turns x WHERE x.thread_id=i.thread_id AND x.turn_id=i.turn_id)
+ FROM thread_items i INDEXED BY idx_thread_items_by_turn_page
+ WHERE i.thread_id='%[1]s' AND i.turn_id='%[2]s'
+ %[3]s %[4]s ORDER BY i.rollout_ordinal %[5]s`, leaf, tr.ID, guard, boundary, order)
 	var rows []entry
 	size := 0
 	seen := map[string]bool{}
@@ -319,7 +319,12 @@ func readSegment(ctx context.Context, home, path, owner, leaf string, tr turn, t
 	if !ok {
 		return historyMiss(ctx, failure)
 	}
-	if len(rows) == 0 {
+	// nil means unavailable. A non-nil empty slice is a verified active
+	// prefix, never a completed page or an assumption from a missing row.
+	if active && len(rows) == 0 && verifiedEmptyTurn(home, file, before.Size(), leaf, tr.ID, guard) {
+		rows = []entry{}
+	}
+	if rows == nil {
 		if trc, ok := ctx.Value(historyTraceKey{}).(*historyTrace); ok && trc.reason != "" {
 			return nil
 		}
@@ -338,7 +343,7 @@ func readSegment(ctx context.Context, home, path, owner, leaf string, tr turn, t
 		}
 		return historyMiss(ctx, reason)
 	}
-	if active {
+	if active && len(rows) > 0 {
 		first := rows[len(rows)-1].Item
 		if missingOpener || (first.Type != "userMessage" && automationID(first) == "") {
 			if resumed, _ := resumedTask(home, path, leaf, tr.ID); !resumed {
@@ -349,6 +354,11 @@ func readSegment(ctx context.Context, home, path, owner, leaf string, tr turn, t
 	after, err := os.Stat(path)
 	if err != nil || !os.SameFile(before, after) || before.Size() != after.Size() || !before.ModTime().Equal(after.ModTime()) {
 		return historyMiss(ctx, "file_changed")
+	}
+	if active && len(rows) == 0 {
+		if trc, ok := ctx.Value(historyTraceKey{}).(*historyTrace); ok {
+			trc.emptyHead = &emptyHeadWatch{path, before}
+		}
 	}
 	return rows
 }
@@ -418,4 +428,76 @@ func readProjection(path, sql string, visit func([]string) bool) bool {
 	defer queries.Delete(id)
 	rc, _, _ = sqlExec.Call(db, uintptr(unsafe.Pointer(query)), queryCallback, id, 0)
 	return rc == 0
+}
+
+// Run the same membership, completeness and uniqueness checks in the
+// snapshot that proves absence. Inspect only the indexed suffix, then
+// readSegment checks file identity, size and modification time again.
+func verifiedEmptyTurn(home string, file *os.File, size int64, leaf, id, guard string) bool {
+	sql := fmt.Sprintf(`SELECT h.rollout_byte_offset,h.rollout_ordinal,s.next_rollout_ordinal
+ FROM thread_turns h JOIN thread_history_projection_state s USING(thread_id)
+ WHERE h.thread_id='%s' AND h.turn_id='%s' AND h.first_user_item_id IS NULL AND h.final_agent_item_id IS NULL
+ AND NOT EXISTS (SELECT 1 FROM thread_items i WHERE i.thread_id=h.thread_id AND i.turn_id=h.turn_id)
+ AND NOT EXISTS (SELECT 1 FROM thread_items i WHERE i.thread_id=h.thread_id AND i.rollout_ordinal>=h.rollout_ordinal)
+ %s`, leaf, id, guard)
+	var row []string
+	if !readProjection(filepath.Join(home, "thread_history_1.sqlite"), sql, func(cols []string) bool {
+		if row != nil {
+			return false
+		}
+		row = cols
+		return true
+	}) || len(row) != 3 {
+		return false
+	}
+	offset, e1 := strconv.ParseInt(row[0], 10, 64)
+	ordinal, e2 := strconv.ParseInt(row[1], 10, 64)
+	next, e3 := strconv.ParseInt(row[2], 10, 64)
+	if e1 != nil || e2 != nil || e3 != nil || offset <= 0 || offset >= size || size-offset > 1<<20 || ordinal <= 0 || next <= ordinal || next-ordinal > 4 {
+		return false
+	}
+	var end [1]byte
+	if _, err := file.ReadAt(end[:], offset-1); err != nil || end[0] != '\n' {
+		return false
+	}
+	r := bufio.NewReader(io.NewSectionReader(file, offset, size-offset))
+	stage := 0
+	for n := ordinal; n < next; n++ {
+		line, err := r.ReadBytes('\n')
+		var event struct {
+			Ordinal int64
+			Type    string
+			Payload struct {
+				Type, Role  string
+				ID          string `json:"turn_id"`
+				Root        string `json:"root_turn_id"`
+				Attribution struct {
+					ID      string          `json:"turn_id"`
+					Root    string          `json:"root_turn_id"`
+					Trigger json.RawMessage `json:"turn_trigger"`
+				} `json:"turn_attribution"`
+				Full  *bool
+				State *struct{}
+			}
+		}
+		if err != nil || json.Unmarshal(line, &event) != nil || event.Ordinal != n {
+			return false
+		}
+		p := event.Payload
+		switch {
+		case stage == 0 && event.Type == "event_msg" && p.Type == "task_started" && p.ID == id && p.Root == id &&
+			p.Attribution.ID == id && p.Attribution.Root == id && string(p.Attribution.Trigger) == "null":
+			stage = 1
+		case stage == 1 && event.Type == "response_item" && p.Type == "message" && p.Role == "developer":
+			stage = 2
+		case stage == 2 && event.Type == "world_state" && p.Full != nil && p.State != nil:
+			stage = 3
+		case (stage == 1 || stage == 3) && event.Type == "turn_context" && p.ID == id:
+			stage = 4
+		default:
+			return false
+		}
+	}
+	_, err := r.Peek(1)
+	return err == io.EOF
 }

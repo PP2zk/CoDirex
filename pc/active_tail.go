@@ -149,6 +149,10 @@ func (a *activeTail) merge(thread, turn string, rows []entry) ([]entry, string) 
 	if l.failure != "" {
 		return nil, l.failure
 	}
+	// Even a drained lane means that this turn has already produced items.
+	if rows != nil && len(rows) == 0 {
+		return nil, "empty_head_conflict"
+	}
 	seen := make(map[string]int, len(rows))
 	for i, e := range rows {
 		seen[e.Item.ID] = i

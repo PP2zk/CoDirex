@@ -15,11 +15,12 @@ type turnKey struct {
 	completed  int64
 }
 type turnContent struct {
-	silent   bool
-	activity *activityHint
-	changes  object
-	messages []object
-	opening  string
+	emptyHead *emptyHeadWatch
+	silent    bool
+	activity  *activityHint
+	changes   object
+	messages  []object
+	opening   string
 }
 type cachedTurn struct {
 	turnContent
@@ -134,7 +135,9 @@ func (s *service) turnMessages(ctx context.Context, t thread, tr turn, preview f
 		return turnContent{}, ctx.Err()
 	}
 	if live {
-		if indexed != nil {
+		if indexed != nil && len(indexed) == 0 && (b.live(id, tr.ID) != nil || b.compacting(id, tr.ID)) {
+			indexed, trace.reason = nil, "empty_head_conflict"
+		} else if indexed != nil {
 			indexed, trace.reason = b.tail.merge(id, tr.ID, indexed)
 		}
 	} else if tr.Status == "inProgress" {
@@ -151,6 +154,9 @@ func (s *service) turnMessages(ctx context.Context, t thread, tr turn, preview f
 	}
 	trace.log("mobile", start, readStart.Sub(start), indexed != nil)
 	content := turnContent{messages: m, opening: opening, changes: saved.report().summary()}
+	if live && indexed != nil && len(indexed) == 0 {
+		content.emptyHead = trace.emptyHead
+	}
 	if hint.Key != "" && !hint.blocked {
 		hint.Cwd = t.Cwd
 		hint.Turn = tr.ID

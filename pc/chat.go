@@ -712,6 +712,9 @@ func (s *service) chatSnapshot(ctx context.Context, q request, single bool, send
 		if e != nil {
 			return nil, e
 		}
+		if part.emptyHead != nil && single && hint != nil && view["turnId"] == tr.ID {
+			view["verifiedEmptyHead"] = part.emptyHead
+		}
 		if part.silent && view["completion"] == tr.ID {
 			delete(view, "completion")
 			delete(view, "completedAt")
