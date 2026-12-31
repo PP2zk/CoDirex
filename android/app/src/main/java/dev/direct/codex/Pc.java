@@ -54,6 +54,7 @@ final class Pc {
         return ip + ":" + port;
     }
 
+    boolean tavern;
     String nickname="";
     String displayName() {return nickname.isEmpty()?address:nickname;}
 
@@ -173,7 +174,9 @@ final class Pc {
         JSONObject request = commitment().put("challenge", challenge).put("token", token);
         if (cancelled) request.put("cancel", true);
         else if (replacementProof!=null) request.put("replacementProof", replacementProof);
-        return post("/pair", request).optBoolean("ok") && !cancelled;
+        JSONObject response=post("/pair",request);
+        tavern=response.optBoolean("tavern");
+        return response.optBoolean("ok") && !cancelled;
     }
 
     void cancelPairing() {

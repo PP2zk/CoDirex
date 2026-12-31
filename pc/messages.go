@@ -187,10 +187,15 @@ func (s *service) validateEdit(ctx context.Context, q request, t thread) error {
 	}
 	var first struct{ Data []entry }
 	q.trace.mark("index")
-	first.Data = projectedOpening(ctx, s.projectionHome, t, q.TurnID)
+	owner, _ := s.rpc.(*broker)
+	home := owner != nil && owner.standalone
+	// Only the CLI owner needs full media for the replacement input.
+	if !home {
+		first.Data = projectedOpening(ctx, s.projectionHome, t, q.TurnID)
+	}
 	if len(first.Data) == 0 {
 		q.trace.mark("native")
-		if err := s.call(ctx, "thread/items/list", object{"threadId": q.ID, "turnId": q.TurnID, "sortDirection": "asc", "limit": 1, "deferImages": true}, &first); err != nil {
+		if err := s.call(ctx, "thread/items/list", object{"threadId": q.ID, "turnId": q.TurnID, "sortDirection": "asc", "limit": 1, "deferImages": !home}, &first); err != nil {
 			return err
 		}
 	}
@@ -219,6 +224,25 @@ func (s *service) validateEdit(ctx context.Context, q request, t thread) error {
 		}
 	}
 	if r := q.receipt; r != nil {
+		if home {
+			if t.HistoryMode != "paginated" {
+				return errors.New("CLI editing requires paginated history.")
+			}
+			target := queuedInput{Input: e.Item.Content, ClientUserMessageID: e.Item.ClientID}
+			if r.plan == nil {
+				_, raw, ok := target.queueText(&q.Text)
+				if !ok {
+					return errors.New("Cannot safely replace this message.")
+				}
+				r.homeInput = raw
+				r.homeClient = target.ClientUserMessageID
+			} else {
+				r.homeInput, err = r.plan.apply(target.Input)
+				if err != nil {
+					return err
+				}
+			}
+		}
 		if r.original == nil {
 			r.original = &content
 		} else if !r.original.sameAttachments(content) {
@@ -372,4 +396,55 @@ func (s *service) replaceFrom(ctx context.Context, q request, initial thread) er
 		return nil
 	}
 	return err
+}
+
+// In a standalone home this broker owns the CLI. Desktop sessions must keep
+// using their renderer to coordinate the same two operations.
+func (b *broker) editHome(ctx context.Context, q request, check func() error) error {
+	if !b.standalone || q.receipt == nil {
+		return noEditor
+	}
+	if err := check(); err != nil {
+		return err
+	}
+	r := q.receipt
+	if len(r.homeInput) == 0 {
+		return changed
+	}
+	defer func() { r.homeInput = nil }()
+	p := object{"threadId": q.ID, "turnTrigger": "edit_user_message", "clientUserMessageId": q.RequestID, "input": r.homeInput}
+	q.Settings.apply(p)
+	var reverted struct{ Thread thread }
+	q.trace.mark("revert")
+	if err := b.call(ctx, "thread/revert", object{"threadId": q.ID, "beforeTurnId": q.TurnID}, &reverted); err != nil {
+		if ctx.Err() != nil {
+			return uncertainEdit
+		}
+		return err
+	}
+	q.trace.mark("revertReply")
+	if reverted.Thread.ID != q.ID {
+		return uncertainEdit
+	}
+	// Revert can unload the old thread. Reacquire the new history and its actual access metadata before starting.
+	if !reverted.Thread.acceptsEdit() {
+		return uncertainEdit
+	}
+	var resumed struct{ Thread thread }
+	if err := b.call(ctx, "thread/resume", object{"threadId": q.ID, "excludeTurns": true}, &resumed); err != nil || resumed.Thread.ID != q.ID || resumed.Thread.Status.Type != "idle" {
+		return uncertainEdit
+	}
+	var started struct{ Turn turn }
+	q.trace.mark("start")
+	if err := b.call(ctx, "turn/start", p, &started); err != nil || started.Turn.ID == "" || started.Turn.ID == q.HeadID || started.Turn.ID == q.TurnID || (started.Turn.Status != "inProgress" && started.Turn.Status != "completed") {
+		return uncertainEdit
+	}
+	q.trace.mark("startReply")
+	if r.plan != nil {
+		r.plan.bindPreviews(q.ID, q.RequestID)
+	} else if r.original.header != "" {
+		(&filePlan{client: r.homeClient, text: r.original.header + "\n" + requestHeading + "\n" + q.Text + "\n"}).bindPreviews(q.ID, q.RequestID)
+	}
+	r.confirm()
+	return nil
 }

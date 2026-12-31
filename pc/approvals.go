@@ -105,7 +105,7 @@ func permissionDetails(raw []byte) string {
 	return strings.Join(sections, "\n\n")
 }
 
-func (s *approvalState) observe(method, thread, turn, head, kind, item string, line []byte) {
+func (s *approvalState) observe(method, thread, turn, head, kind, item string, line []byte) (pending bool) {
 	switch method {
 	case "turn/started", "turn/completed", "thread/closed", "thread/archived", "thread/reverted":
 		s.Lock()
@@ -194,7 +194,7 @@ func (s *approvalState) observe(method, thread, turn, head, kind, item string, l
 		return
 	}
 	key := string(r.ID)
-	if key == "" || key == "null" || p.ItemID == "" || turn == "" {
+	if key == "" || key == "null" || p.ItemID == "" || turn == "" || !uuid.MatchString(thread) {
 		return
 	}
 	if _, exists := s.requests[key]; exists {
@@ -284,6 +284,7 @@ func (s *approvalState) observe(method, thread, turn, head, kind, item string, l
 	}
 	s.answered = slices.DeleteFunc(s.answered, func(id string) bool { return id == key })
 	s.requests[key] = a
+	return true
 }
 
 func (s *approvalState) pending(thread, turn string) []approvalCard {

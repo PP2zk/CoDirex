@@ -58,7 +58,7 @@ final class ChatAccess {
                     path.lineTo(3,6); path.close();
                     if(mode.equals("auto")) {
                         path.moveTo(8,12); path.lineTo(11,15); path.lineTo(16,9);
-                    } else if(mode.equals("read")) {
+                    } else if(mode.equals("read") || mode.equals("read-never")) {
                         path.addRoundRect(8,10,16,16,1,1,Path.Direction.CW);
                         path.moveTo(10,10); path.lineTo(10,9); path.cubicTo(10,6,14,6,14,9); path.lineTo(14,10);
                     }
@@ -87,6 +87,7 @@ final class ChatAccess {
         select(mode,switch(mode) {
             case "default" -> "Default permissions";
             case "read" -> "Read only";
+            case "read-never" -> "Read only (no prompts)";
             case "auto" -> "Auto-review";
             case "full" -> "Full access";
             default -> "Custom or unknown";

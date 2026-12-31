@@ -134,6 +134,9 @@ internal static class Launcher {
         if (args.Length == 1 && args[0] == "-TrayDemo") return EnhancementTray.Run(true);
         if (args.Length == 1 && args[0] == "-PairPhone") return PairWindow.Run();
         try {
+            if(args.Length==2 && args[0]=="-HomeFirewall" && Int32.TryParse(args[1],out parent))
+                return SkydiveRoute.HomeFirewall(parent,true);
+            if(args.Length==2 && args[0]=="-Instance") return HomeTray.Run(args[1]);
             string mode = null, address = null, port = null;
             for (int i = 0; i < args.Length; i++) {
                 string option = args[i].ToLowerInvariant();

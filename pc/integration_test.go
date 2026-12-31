@@ -29,10 +29,12 @@ import (
 
 // Opt-in test, using a real desktop CLI with an empty home, no account,
 // a loopback-only Responses fixture and no command or file tool calls.
-func TestDesktop(t *testing.T)                 { runDesktop(t, false) }
-func TestDesktopAutoCompactSteer(t *testing.T) { runDesktop(t, true) }
+func TestDesktop(t *testing.T)                 { runDesktop(t, false, false) }
+func TestDesktopAutoCompactSteer(t *testing.T) { runDesktop(t, true, false) }
 
-func runDesktop(t *testing.T, autoProbe bool) {
+func TestHomeCLI(t *testing.T) { runDesktop(t, false, true) }
+
+func runDesktop(t *testing.T, autoProbe, standalone bool) {
 	cli := os.Getenv("DIRECT_TEST_CLI")
 	if cli == "" {
 		t.Skip("Set DIRECT_TEST_CLI to the desktop codex.exe")
@@ -124,6 +126,9 @@ name = "Local test"
 base_url = %q
 wire_api = "responses"
 `, model.URL)
+	if standalone {
+		config = "sandbox_mode=\"read-only\"\napproval_policy=\"on-request\"\n" + config
+	}
 	if autoProbe {
 		config = "model_auto_compact_token_limit = 100000\n" + config
 	}
@@ -158,7 +163,11 @@ wire_api = "responses"
 	questionListener := newQuestionPipe(t)
 	desktopPipeName := questionListener.Addr().String()
 	start := func(notify bool) (*broker, chan string, func()) {
-		cmd := exec.CommandContext(ctx, target, "app-server")
+		args := []string{"app-server"}
+		if standalone {
+			args = homeArgs()
+		}
+		cmd := exec.CommandContext(ctx, target, args...)
 		cmd.Dir = home
 		for _, v := range os.Environ() {
 			key := strings.ToUpper(strings.SplitN(v, "=", 2)[0])
@@ -190,8 +199,9 @@ wire_api = "responses"
 			}
 		}
 		b := newBroker(in)
+		b.standalone = standalone
 		b.previewCommand = func(ctx context.Context) *exec.Cmd {
-			child := exec.CommandContext(ctx, cli, "app-server")
+			child := exec.CommandContext(ctx, cli, args...)
 			child.Env = cmd.Env
 			child.Dir = home
 			return child
@@ -223,6 +233,10 @@ wire_api = "responses"
 			stop()
 		}
 	}()
+	if standalone {
+		testHomeEdit(t, ctx, home, b, events, func() (*broker, chan string) { stop(); b, events, stop = start(true); return b, events })
+		return
+	}
 	var created struct{ Project struct{ ID string } }
 	const projectName = "Project with a different name"
 	if err := b.call(ctx, "project/create", object{"name": projectName, "roots": []object{{"path": home}}, "idempotencyKey": "test-project"}, &created); err != nil {
@@ -1166,4 +1180,78 @@ func checkWrapper(t *testing.T, status string, cert []byte, token, id string) {
 		}
 	}
 	t.Log("Both listeners rejected anonymous reading and served pinned live text")
+}
+
+func testHomeEdit(t *testing.T, ctx context.Context, home string, b *broker, events chan string, restart func() (*broker, chan string)) {
+	s := &service{rpc: b, workspaceBase: home, editor: b.editHome}
+	menu, err := s.permissions(ctx, request{Action: "new"})
+	if err != nil || menu["defaultMode"] != "read" || !strings.Contains(fmt.Sprint(menu["modes"]), restrictedRead.Label) {
+		t.Fatal("preview", menu, err)
+	}
+	var reply struct {
+		Thread thread
+		accessMetadata
+	}
+	if err = b.call(ctx, "thread/start", object{"cwd": home}, &reply); err != nil {
+		t.Fatal(err)
+	}
+	id := reply.Thread.ID
+	if b.permissionMode(id) != "read" {
+		t.Fatal("actual", reply.access())
+	}
+	wait := func() {
+		timer := time.After(10 * time.Second)
+		for {
+			select {
+			case e := <-events:
+				if e == "turn/completed" {
+					return
+				}
+			case <-timer:
+				t.Fatal("no completion")
+			}
+		}
+	}
+	const old = "Revised from phone original"
+	if _, err = s.action(ctx, request{Action: "send", ID: id, Text: old, RequestID: "11111111-1111-4111-8111-111111111111"}); err != nil {
+		t.Fatal(err)
+	}
+	wait()
+	b, events = restart()
+	s = &service{rpc: b, editor: b.editHome}
+	snap, err := s.chat(ctx, request{ID: id})
+	if err != nil || snap["canEdit"] != true {
+		t.Fatal("cold chat", snap, err)
+	}
+	q := request{ID: id, HeadID: snap["headId"].(string), Action: "edit", RequestID: "22222222-2222-4222-8222-222222222222", Text: "Revised from phone replacement"}
+	for _, m := range snap["messages"].([]object) {
+		if m["text"] == old {
+			q.TurnID = m["sourceTurn"].(string)
+			q.ItemID = m["id"].(string)
+		}
+	}
+	orig, err := s.message(ctx, q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q.OriginalHash = "invalid"
+	if _, err = s.action(ctx, q); err != changed {
+		t.Fatal("stale", err)
+	}
+	// The stale attempt resumed the chat. Make the successful edit cold too.
+	b, events = restart()
+	s = &service{rpc: b, editor: b.editHome}
+	q.OriginalHash = orig["originalHash"].(string)
+	if _, err = s.action(ctx, q); err != nil {
+		t.Fatal("edit", err)
+	}
+	wait()
+	if _, err = s.action(ctx, q); err == nil {
+		t.Fatal("duplicate")
+	}
+	snap, err = s.chat(ctx, request{ID: id})
+	if err != nil || strings.Contains(fmt.Sprint(snap["messages"]), old) || !strings.Contains(fmt.Sprint(snap), q.Text) || b.permissionMode(id) != "read" {
+		v, _ := b.accessProfiles.Load(id)
+		t.Fatal("history", v, err)
+	}
 }

@@ -14,6 +14,12 @@ import (
 )
 
 type accessMetadata struct {
+	Sandbox struct {
+		Type                                 string
+		NetworkAccess                        *bool
+		WritableRoots                        []string
+		ExcludeTmpdirEnvVar, ExcludeSlashTmp bool
+	}
 	ActivePermissionProfile *struct{ ID string }
 	ApprovalPolicy          json.RawMessage
 	ApprovalsReviewer       string
@@ -36,6 +42,22 @@ func (info accessMetadata) access() currentAccess {
 	v := currentAccess{reviewer: info.ApprovalsReviewer}
 	if info.ActivePermissionProfile != nil {
 		v.profile = info.ActivePermissionProfile.ID
+	} else {
+		// Legacy sandbox_mode can omit activePermissionProfile. Only match
+		// equivalent built-ins, never label extra network or roots as defaults.
+		box := info.Sandbox
+		switch box.Type {
+		case "readOnly":
+			if box.NetworkAccess != nil && !*box.NetworkAccess {
+				v.profile = ":read-only"
+			}
+		case "workspaceWrite":
+			if box.NetworkAccess != nil && !*box.NetworkAccess && len(box.WritableRoots) == 0 && !box.ExcludeTmpdirEnvVar && !box.ExcludeSlashTmp {
+				v.profile = ":workspace"
+			}
+		case "dangerFullAccess":
+			v.profile = ":danger-full-access"
+		}
 	}
 	if json.Unmarshal(info.ApprovalPolicy, &v.policy) != nil {
 		v.policy = "custom"
@@ -109,6 +131,15 @@ func standardModes() []permissionMode {
 	}
 }
 
+var restrictedRead = permissionMode{"read-never", "Read only (no prompts)", "Restricted actions are denied without asking for approval.", false, currentAccess{":read-only", "never", "user"}}
+
+func (b *broker) accessMode(v currentAccess) string {
+	if b.standalone && v == restrictedRead.access {
+		return restrictedRead.ID
+	}
+	return v.modeID()
+}
+
 func (v currentAccess) modeID() string {
 	if v == (currentAccess{":workspace", "desktop-ask", "user"}) {
 		return "default"
@@ -128,7 +159,7 @@ func (v currentAccess) modeID() string {
 
 func (b *broker) permissionMode(id string) string {
 	if raw, ok := b.accessProfiles.Load(id); ok {
-		return raw.(currentAccess).modeID()
+		return b.accessMode(raw.(currentAccess))
 	}
 	return ""
 }
@@ -155,6 +186,9 @@ func (s *service) permissionModes(ctx context.Context, cwd string) (*permissionC
 		return nil, err
 	}
 	modes := standardModes()
+	if b, ok := s.rpc.(*broker); ok && b.standalone {
+		modes = append(modes, restrictedRead)
+	}
 	rules := cfg.Requirements
 	catalog := &permissionCatalog{requiredModels: rules.AutoReview.RequiredOnModels}
 	for i := range modes {
@@ -279,7 +313,7 @@ func (s *service) permissions(ctx context.Context, q request) (object, error) {
 		if err != nil {
 			return nil, err
 		}
-		current := v.modeID()
+		current := b.accessMode(v)
 		revision, _ := json.Marshal([]string{v.profile, v.policy, v.reviewer})
 		if q.Action == "setMode" {
 			if t.Status.Type != "idle" {

@@ -844,7 +844,8 @@ func (s *service) action(ctx context.Context, q request) (object, error) {
 		return nil, err
 	}
 	// Never wake a saved thread just to view it. Resume only on explicit send.
-	if (q.Action == "send" || q.Action == "resume") && t.Status.Type == "notLoaded" {
+	owner, _ := s.rpc.(*broker)
+	if (q.Action == "send" || q.Action == "resume" || q.Action == "edit" && owner != nil && owner.standalone) && t.Status.Type == "notLoaded" {
 		var result struct{ Thread thread }
 		if err := s.call(ctx, "thread/resume", object{"threadId": q.ID, "excludeTurns": true}, &result); err != nil {
 			return nil, err

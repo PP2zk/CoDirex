@@ -13,11 +13,12 @@ using System.Windows.Media.Imaging;
 
 internal sealed class SettingsWindow {
     [STAThread]
-    static int Main() {
+    static int Main(string[] args) {
         try {
             Environment.SetEnvironmentVariable("PSModulePath",
                 Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\Modules"));
-            new SettingsWindow().Show();
+            if(args.Length==1 && args[0]=="-Instances") HomeSettings.Show(null);
+            else new SettingsWindow().Show();
             return 0;
         } catch (Exception error) {
             MessageBox.Show(error.Message, "CoDirex Settings", MessageBoxButton.OK, MessageBoxImage.Warning);
@@ -44,6 +45,7 @@ internal sealed class SettingsWindow {
     internal SettingsWindow() {
         window.MaxHeight = SystemParameters.WorkArea.Height - 16;
         window.Icon = BitmapFrame.Create(new Uri(Path.Combine(folder, "CoDirex-Settings.ico")));
+        ((Button)window.FindName("Instances")).Click += delegate { HomeSettings.Show(window); };
         options = (ComboBox)window.FindName("Options");
         devices = (ComboBox)window.FindName("Devices");
         save = (Button)window.FindName("Save");

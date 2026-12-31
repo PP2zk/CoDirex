@@ -51,6 +51,12 @@ if ($check.Invoke($null,@($rule,$true))) { throw 'Relay changed phone rule' }
 if (!$app.Invoke($null,@($rule,$phone,8731,$true)) -or $rule.LocalPorts -ne '1-8730,8732-65535') {
     throw 'Phone block scope'
 }
+$extend=$type.GetMethod('ExcludePort',$flags)
+$prior=[System.Collections.Generic.List[int]]::new()
+if ($extend.Invoke($null,@($rule,$phone,8732,$true,$prior))) { throw 'Unrecognized gap changed' }
+$prior.Add(8731)
+if (!$extend.Invoke($null,@($rule,$phone,8732,$true,$prior)) -or $rule.LocalPorts -ne '1-8730,8733-65535') { throw 'Second phone port' }
+if ($extend.Invoke($null,@($rule,$phone,8731,$true,$prior))) { throw 'Repeated port repair' }
 $allow = New-Object -ComObject HNetCfg.FWRule
 $type.GetMethod('ConfigurePhoneRule',$flags).Invoke($null,@($allow,8731))
 if ($allow.ApplicationName -ne $phone -or $allow.LocalPorts -ne '8731' -or

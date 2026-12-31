@@ -27,6 +27,7 @@
    </ComboBox>
   </DockPanel>
   <TextBlock Name="DeviceHint" Text="Loading paired devices..." TextWrapping="Wrap" Margin="0,0,0,18" FontSize="12" Foreground="#566761"/>
+  <Button Name="Instances" HorizontalAlignment="Left" Margin="0,0,0,16" Padding="12,7" Background="#DFEEEB" Foreground="#076454" BorderThickness="0">Standalone instances  ›</Button>
   <TextBlock FontWeight="SemiBold" Text="Default adapter"/>
   <ComboBox Name="Options" IsEnabled="False" Margin="0,7,0,12" Padding="10,8"><ComboBoxItem IsSelected="True">Loading adapters...</ComboBoxItem></ComboBox>
   <TextBlock Name="LoadError" TextWrapping="Wrap" Foreground="#A8302B" Visibility="Collapsed"/>

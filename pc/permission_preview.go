@@ -77,7 +77,7 @@ func (s *service) previewMode(parent context.Context, project string, roots []st
 	if probe.call(ctx, "thread/start", params, &started) != nil || !started.Thread.Ephemeral || started.Thread.ProjectID != project {
 		return ""
 	}
-	mode := started.access().modeID()
+	mode := desktop.accessMode(started.access())
 	if mode == "" && started.ApprovalPolicy != nil {
 		return "custom"
 	}

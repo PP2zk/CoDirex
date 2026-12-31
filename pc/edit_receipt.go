@@ -32,6 +32,8 @@ func (s *service) editStatus(ctx context.Context, q request) object {
 
 // Never send another revert or infer success from "active".
 type editReceipt struct {
+	homeInput                  json.RawMessage
+	homeClient                 string
 	trace                      *editTrace
 	plan                       *filePlan
 	original                   *editContent

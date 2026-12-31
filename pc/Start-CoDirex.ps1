@@ -110,6 +110,10 @@ if (Test-Path -LiteralPath $pending -PathType Leaf) {
 }
 if (!$Check -and !$ResetPairing) {
     if ($env:CODEX_APP_SERVER_WS_URL) { throw 'A custom desktop WebSocket server is configured. CoDirex needs the local desktop CLI.' }
+    if ($applyPending -and (Get-CimInstance Win32_Process -Filter "Name='CoDirex.exe'" |
+        Where-Object { $_.ExecutablePath -eq $bridge -and $_.CommandLine -match '\s--codirex-home$' })) {
+        throw 'Stop standalone instances before applying the pending update.'
+    }
     if ($update) {
         if (!$addresses.Count -or [DateTime]::Now -ge $deadline) { return }
         # Wait for Electron to register its restart preference, even if the CLI was cached.
@@ -130,15 +134,15 @@ if (!$Check -and !$ResetPairing) {
         $running = @(Get-CoDirexDesktop)
         Assert-DesktopStopped $running
         for ($i = 0; $i -lt 40; $i++) {
-            if (!@(Get-DirectServer).Count -and !(Get-Process -Name CoDirex -ErrorAction SilentlyContinue |
-                Where-Object { $_.Path -eq $bridge -and $_.SessionId -eq $session })) { break }
+            if (!@(Get-DirectServer).Count -and !(Get-CimInstance Win32_Process -Filter "Name='CoDirex.exe' AND SessionId=$session" |
+                Where-Object { $_.ExecutablePath -eq $bridge -and $_.CommandLine -notmatch '\s--codirex-home$' })) { break }
             Start-Sleep -Milliseconds 250
         }
         if ($i -eq 40) { throw 'The previous CoDirex service is still exiting. Wait and retry.' }
     }
     if ($applyPending) {
         if (Get-Process -Name CoDirex -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $bridge }) {
-            throw 'The previous companion is still running. Wait for Desktop to quit and retry.'
+            throw 'Stop standalone instances and wait for Desktop to exit before applying the pending update.'
         }
         if ((Get-FileHash -LiteralPath $pending).Hash -ne (Get-Content -LiteralPath "$pending.sha256" -Raw).Trim()) {
             throw 'Pending companion checksum mismatch. Rebuild the update before launching.'

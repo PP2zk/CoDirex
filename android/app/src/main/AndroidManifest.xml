@@ -17,7 +17,7 @@
             <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/exports"/>
         </provider>
         <service android:name=".Alerts" android:exported="false" android:foregroundServiceType="connectedDevice" />
-        <activity android:name=".MainActivity" android:windowSoftInputMode="adjustResize"
+        <activity android:name=".MainActivity" android:launchMode="singleTask" android:windowSoftInputMode="adjustResize"
             android:configChanges="keyboardHidden|orientation|screenSize|smallestScreenSize|uiMode"
             android:exported="true">
             <intent-filter>

@@ -152,6 +152,7 @@ final class Vault {
         if(index<0) throw new Pc.Failure("This computer is no longer paired.");
         Pc saved=hosts.get(index);
         Pc updated=bind(new Pc(address,saved.token,saved.certificate()));
+        updated.tavern=saved.tavern;
         updated.nickname=saved.nickname;
         hosts.set(index,updated);
         write(hosts);
@@ -160,7 +161,7 @@ final class Vault {
 
     void save(Pc pc) throws Exception {
         List<Pc> hosts=all();
-        pc.nickname="";
+        pc.nickname=pc.tavern?"SillyTavern":"";
         for(Pc saved:hosts) if(same(pc,saved)) pc.nickname=saved.nickname;
         hosts.removeIf(saved->Arrays.equals(saved.certificate(),pc.certificate()));
         hosts.add(0,pc);
@@ -176,13 +177,14 @@ final class Vault {
 
     // Active record first. Older installations have just the top-level record.
     private JSONObject recordFor(Pc pc) throws Exception {
-        return new JSONObject().put("nickname",pc.nickname).put("address",pc.address).put("token",pc.token)
+        return new JSONObject().put("tavern",pc.tavern).put("nickname",pc.nickname).put("address",pc.address).put("token",pc.token)
             .put("cert",Base64.getEncoder().encodeToString(pc.certificate()));
     }
 
     private void write(List<Pc> hosts) throws Exception {
         if (hosts.isEmpty()) {
             if (!prefs.edit().remove("iv").remove("data").commit()) throw new IOException();
+            Drafts.retain(hosts);
             return;
         }
         Base64.Encoder enc=Base64.getEncoder();
@@ -195,6 +197,7 @@ final class Vault {
         byte[] encrypted = cipher.doFinal(data.toString().getBytes(StandardCharsets.UTF_8));
         if (!prefs.edit().putString("iv", enc.encodeToString(cipher.getIV()))
             .putString("data", enc.encodeToString(encrypted)).commit()) throw new IOException();
+        Drafts.retain(hosts);
     }
 
     Pc load() throws Exception {
@@ -215,6 +218,7 @@ final class Vault {
 
     private Pc decode(JSONObject data) throws Exception {
         Pc pc=new Pc(data.getString("address"),data.getString("token"),Base64.getDecoder().decode(data.getString("cert")));
+        pc.tavern=data.optBoolean("tavern");
         pc.nickname=data.optString("nickname","");
         return bind(pc);
     }

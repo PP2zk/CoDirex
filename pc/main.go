@@ -33,6 +33,7 @@ type response struct {
 // our unpredictable namespace are consumed here. All events, including
 // approvals and requests for user input, still go to the original desktop.
 type broker struct {
+	standalone      bool
 	light           *lightRuntime
 	paging          desktopHistory
 	residency       desktopResidency
@@ -74,7 +75,7 @@ func (b *broker) compacting(thread, turn string) bool {
 
 type partial struct{ turn, id, text string }
 
-func (b *broker) observe(line []byte) {
+func (b *broker) observe(line []byte) (pendingApproval bool) {
 	if !bytes.Contains(line, []byte(`"method"`)) {
 		return
 	}
@@ -156,7 +157,7 @@ func (b *broker) observe(line []byte) {
 			b.tail.clear(p.ThreadID)
 		}
 	}
-	b.approvals.observe(e.Method, p.ThreadID, p.TurnID, p.Turn.ID, p.Item.Type, p.Item.ID, line)
+	pendingApproval = b.approvals.observe(e.Method, p.ThreadID, p.TurnID, p.Turn.ID, p.Item.Type, p.Item.ID, line)
 	if e.Method == "thread/archived" || (e.Method == "item/completed" && p.Item.Type == "userMessage") {
 		b.suggestions.reset(p.ThreadID)
 	}
@@ -238,6 +239,7 @@ func (b *broker) observe(line []byte) {
 	} else {
 		b.broadcast(p.ThreadID, e.Method)
 	}
+	return pendingApproval
 }
 
 func (b *broker) live(id, turn string) object {
@@ -322,8 +324,9 @@ func (b *broker) consume(line []byte) bool {
 		b.questionError(line)
 	}
 	if !bytes.Contains(line, []byte(b.prefix)) {
-		b.observe(line)
-		return false
+		// Only a fully decoded approval can wait for the paired phone.
+		// Desktop keeps its own approval UI and reply arbitration.
+		return b.observe(line) && b.standalone
 	}
 	var r response
 	if json.Unmarshal(line, &r) != nil || r.Method != "" || !strings.HasPrefix(r.ID, b.prefix) {
@@ -408,8 +411,29 @@ func takeDesktopMarker() bool {
 }
 
 func run(real string, args []string, addr string) error {
+	standalone := len(args) == 1 && args[0] == "--codirex-home"
+	var source io.Reader = os.Stdin
+	var destination io.Writer = os.Stdout
+	var originalData string
+	if standalone {
+		home, state := os.Getenv("CODEX_HOME"), os.Getenv("DIRECT_HOME_STATE")
+		if home == "" || state == "" || addr == "" || home != os.Getenv("CODEX_SQLITE_HOME") {
+			return errors.New("Invalid standalone configuration")
+		}
+		originalData = os.Getenv("LOCALAPPDATA")
+		os.Unsetenv("DIRECT_HOME_STATE")
+		if err := os.Setenv("LOCALAPPDATA", state); err != nil {
+			return err
+		}
+		args = homeArgs()
+		source = io.MultiReader(strings.NewReader(`{"id":1,"method":"initialize","params":{"clientInfo":{"name":"codirex_home","version":"1"},"capabilities":{"experimentalApi":true}}}`+"\n"), os.Stdin)
+		destination = io.Discard
+	}
 	command := func(program string) *exec.Cmd {
 		cmd := exec.Command(program, args...)
+		if standalone {
+			cmd.Env = append(os.Environ(), "LOCALAPPDATA="+originalData)
+		}
 		cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 		cmd.Stderr = os.Stderr
 		return cmd
@@ -475,10 +499,15 @@ func run(real string, args []string, addr string) error {
 	}
 	initStart := time.Now()
 	b := newBroker(stdin)
-	b.desktop = os.Stdout
+	b.standalone = standalone
+	b.desktop = destination
 	b.suggestions = newSuggestionStore(editPipe)
 	b.previewCommand = func(ctx context.Context) *exec.Cmd {
-		return exec.CommandContext(ctx, real, args...)
+		cmd := exec.CommandContext(ctx, real, args...)
+		if standalone {
+			cmd.Env = append(os.Environ(), "LOCALAPPDATA="+originalData)
+		}
+		return cmd
 	}
 	var init handshake
 	ctx, cancel := context.WithCancel(context.Background())
@@ -490,7 +519,7 @@ func run(real string, args []string, addr string) error {
 	go func() {
 		defer stdin.Close()
 		defer cancel()
-		err := lines(os.Stdin, func(line []byte) error {
+		err := lines(source, func(line []byte) error {
 			init.request(line)
 			return b.forwardDesktop(line)
 		})
@@ -522,10 +551,21 @@ func run(real string, args []string, addr string) error {
 		if ready, failure := init.reply(line); failure != nil {
 			timing.initialize = time.Since(initStart)
 			(&historyTrace{reason: "initialize_failed", activation: &timing}).record("activation", activation, false)
+			if standalone {
+				return failure
+			}
 			report("CoDirex unavailable: " + failure.Error())
 		} else if ready {
 			timing.initialize = time.Since(initStart)
 			b.projectionHome = localProjectionHome(line)
+			if standalone {
+				if b.projectionHome == "" || !strings.EqualFold(cleanRoot(b.projectionHome), cleanRoot(os.Getenv("CODEX_HOME"))) {
+					return errors.New("CLI returned a different Codex home")
+				}
+				if err := b.send([]byte(`{"method":"initialized","params":{}}` + "\n")); err != nil {
+					return err
+				}
+			}
 			if light != nil {
 				if !cacheAttached(signalHandle) {
 					reason = "cache_unavailable"
@@ -549,6 +589,9 @@ func run(real string, args []string, addr string) error {
 				}
 			}()
 		}
+		if standalone {
+			return b.noDesktop(line)
+		}
 		return b.writeDesktop(line)
 	})
 	cancel()
@@ -563,6 +606,25 @@ func run(real string, args []string, addr string) error {
 	return wait
 }
 
+// Unhandled desktop requests must not stall the CLI or gain implicit approval.
+func (b *broker) noDesktop(line []byte) error {
+	if !bytes.Contains(line, []byte(`"id"`)) {
+		return nil
+	}
+	var request struct {
+		ID     json.RawMessage
+		Method string
+	}
+	if json.Unmarshal(line, &request) != nil || request.Method == "" || len(request.ID) == 0 {
+		return nil
+	}
+	reply, err := json.Marshal(object{"id": request.ID, "error": object{"code": -32601, "message": "No desktop client"}})
+	if err != nil {
+		return err
+	}
+	return b.send(append(reply, '\n'))
+}
+
 var statusFile string
 
 func report(s string) {
@@ -571,7 +633,18 @@ func report(s string) {
 	}
 	fmt.Fprintln(os.Stderr, "CoDirex:", s)
 }
+func homeArgs() []string {
+	return []string{"app-server"}
+}
+
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "--tavern" {
+		if err := launchTavern(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) == 2 && os.Args[1] == "--codirex-desktop" {
 		statusFile = os.Getenv("DIRECT_STATUS")
 		if err := launchDesktop(); err != nil {

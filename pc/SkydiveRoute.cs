@@ -35,18 +35,47 @@ internal static class SkydiveRoute {
     // Match the Windows-generated public inbound block seen after a private-only
     // firewall prompt. The UDP rule can have the same display name.
     static bool AppBlock(dynamic rule,string program,int port,bool repair) {
+        return ExcludePort((object)rule,program,port,repair,new System.Collections.Generic.List<int>());
+    }
+
+    // Only extend a previous exception if every gap matches an existing CoDirex allow.
+    static string BlockRanges(System.Collections.Generic.List<int> gaps) {
+        var ranges=new System.Collections.Generic.List<string>();
+        int first=1;
+        foreach(int next in new System.Collections.Generic.SortedSet<int>(gaps) {65536}) {
+            if(first<next) ranges.Add(first==next-1 ? first.ToString() : first+"-"+(next-1));
+            first=next+1;
+        }
+        return String.Join(",",ranges);
+    }
+    static bool ExcludePort(dynamic rule,string program,int port,bool repair,System.Collections.Generic.List<int> prior) {
         if(!String.Equals((string)rule.ApplicationName,program,StringComparison.OrdinalIgnoreCase) ||
            !(bool)rule.Enabled || (int)rule.Direction!=1 || (int)rule.Action!=0 ||
-           (int)rule.Protocol!=6 || (int)rule.Profiles!=4 || (string)rule.LocalPorts!="*" ||
+           (int)rule.Protocol!=6 || (int)rule.Profiles!=4 ||
            !String.Equals((string)rule.Name,Path.GetFileName(program),StringComparison.OrdinalIgnoreCase) ||
            !String.Equals((string)rule.Description,Path.GetFileName(program),StringComparison.OrdinalIgnoreCase) ||
            !String.IsNullOrEmpty((string)rule.ServiceName) || !String.IsNullOrEmpty((string)rule.Grouping) ||
            (string)rule.RemotePorts!="*" || (string)rule.LocalAddresses!="*" ||
            (string)rule.RemoteAddresses!="*" || rule.Interfaces!=null ||
            !String.Equals((string)rule.InterfaceTypes,"All",StringComparison.OrdinalIgnoreCase)) return false;
-        if(repair) rule.LocalPorts=port==1 ? "2-65535" : port==65535 ? "1-65534" :
-            "1-"+(port-1)+","+(port+1)+"-65535";
+        var gaps=new System.Collections.Generic.List<int>();
+        string current=rule.LocalPorts;
+        if(current!="*") {
+            foreach(int p in prior) if(!InRanges(current,p)) gaps.Add(p);
+            if(gaps.Count==0 || gaps.Contains(port) || BlockRanges(gaps)!=current) return false;
+        }
+        gaps.Add(port);
+        if(repair) rule.LocalPorts=BlockRanges(gaps);
         return true;
+    }
+    static bool InRanges(string ranges,int port) {
+        foreach(string part in ranges.Split(',')) {
+            var pair=part.Split('-');
+            int lo,hi;
+            if(Int32.TryParse(pair[0],out lo) && Int32.TryParse(pair[pair.Length-1],out hi) &&
+                lo<=port && port<=hi) return true;
+        }
+        return false;
     }
     static bool RelayBlock(dynamic rule,bool repair) {
         return AppBlock(rule,Relay,34010,repair);
@@ -67,29 +96,44 @@ internal static class SkydiveRoute {
         rule.Action=1;
         rule.Enabled=true;
     }
-    static bool PhoneSetup(bool repair) {
-        var ports=NetworkQuery("PhoneListener");
+    static bool PhoneSetup(bool repair,int homeProcess=0) {
+        var ports=NetworkQuery("PhoneListener",null,homeProcess);
         ushort port;
         if(ports.Length!=1 || !UInt16.TryParse(ports[0],out port) || port==0) return false;
         dynamic policy=Activator.CreateInstance(Type.GetTypeFromProgID("HNetCfg.FwPolicy2"));
         var blocks=new System.Collections.Generic.List<object>();
+        var prior=new System.Collections.Generic.List<int>();
         bool allowed=false;
         foreach(dynamic rule in policy.Rules) {
             if(!String.Equals((string)rule.ApplicationName,Phone,StringComparison.OrdinalIgnoreCase)) continue;
-            if(AppBlock(rule,Phone,port,false)) blocks.Add(rule);
+            if((int)rule.Action==0) blocks.Add(rule);
+            ushort previous;
+            if((bool)rule.Enabled && (int)rule.Direction==1 && (int)rule.Action==1 && (int)rule.Profiles==4 &&
+                (int)rule.Protocol==6 && UInt16.TryParse((string)rule.LocalPorts,out previous) &&
+                (string)rule.Name=="CoDirex phone TCP "+previous+" ("+Phone+")") prior.Add(previous);
             if((bool)rule.Enabled && (int)rule.Direction==1 && (int)rule.Action==1 &&
                 ((int)rule.Profiles&4)!=0 && (int)rule.Protocol==6 &&
                 ((string)rule.LocalPorts=="*" || (string)rule.LocalPorts==port.ToString())) allowed=true;
         }
+        blocks.RemoveAll(r=>!ExcludePort(r,Phone,port,false,prior));
         if(!repair) return blocks.Count!=0 || !allowed;
         if(!allowed) {
             dynamic allow=Activator.CreateInstance(Type.GetTypeFromProgID("HNetCfg.FWRule"));
             ConfigurePhoneRule(allow,port);
             policy.Rules.Add(allow);
         }
-        foreach(object block in blocks) AppBlock(block,Phone,port,true);
+        foreach(object block in blocks) ExcludePort(block,Phone,port,true,prior);
         return false;
     }
+    public static int HomeFirewall(int pid,bool elevated) {
+        if(pid<=0) return 5;
+        bool admin=new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator);
+        if(elevated && !admin) return 5;
+        if(admin) PhoneSetup(true,pid);
+        else if(PhoneSetup(false,pid)) return Elevate("-HomeFirewall "+pid);
+        return 0;
+    }
+
     public static int SetupPhoneFirewall(bool elevated) {
         try {
             bool admin=new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator);
@@ -159,7 +203,7 @@ internal static class SkydiveRoute {
             File.WriteAllBytes(Cache,bytes);
         }
     }
-    static string[] NetworkQuery(string resource, string[] previous=null) {
+    static string[] NetworkQuery(string resource, string[] previous=null,int homeProcess=0) {
         Environment.SetEnvironmentVariable("PSModulePath",
             Path.Combine(Environment.SystemDirectory,@"WindowsPowerShell\v1.0\Modules"));
         using(var runspace=RunspaceFactory.CreateRunspace(InitialSessionState.CreateDefault2()))
@@ -168,6 +212,7 @@ internal static class SkydiveRoute {
             ps.Runspace=runspace;
             if(resource=="PhoneListener") {
                 runspace.SessionStateProxy.SetVariable("AppFolder",AppFolder);
+                runspace.SessionStateProxy.SetVariable("HomeProcess",homeProcess);
                 ps.AddScript(Desktop.Resource("Network")).AddStatement();
             }
             ps.AddScript(Desktop.Resource(resource));

@@ -270,6 +270,9 @@ func serve(ctx context.Context, addr string, b rpc, editPipe string) error {
 	companion := &service{rpc: b, editor: desktopEditor(editPipe), questionPipe: editPipe}
 	if local, ok := b.(*broker); ok {
 		companion.projectionHome = local.projectionHome
+		if local.standalone {
+			companion.editor = local.editHome
+		}
 	}
 	go companion.maintainFiles(ctx)
 	go companion.history.sweep(ctx)

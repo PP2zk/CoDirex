@@ -38,11 +38,11 @@ try {
     $common = @("/reference:$wpf\WindowsBase.dll", "/reference:$wpf\PresentationCore.dll",
         "/reference:$wpf\PresentationFramework.dll", '/reference:System.Xaml.dll', "/reference:$automation",
         '/resource:Network.ps1,Network', '/nologo', '/target:winexe', '/optimize+')
-    & $compiler @common '/resource:Settings.xaml,Settings' /win32icon:CoDirex-Settings.ico "/out:$dist\CoDirexSettings.exe" Desktop.cs SettingsWindow.cs
+    & $compiler @common '/resource:Settings.xaml,Settings' /win32icon:CoDirex-Settings.ico "/out:$dist\CoDirexSettings.exe" Desktop.cs SettingsWindow.cs Home.cs HomeSettings.cs /reference:System.Web.Extensions.dll /reference:Microsoft.CSharp.dll
     if ($LASTEXITCODE) { throw 'Could not compile CoDirex Settings.' }
     $launcher = Join-Path $dist 'CoDirexLauncher.exe'
     $target = if ($Stage) { Join-Path $pending 'CoDirexLauncher.exe' } else { $launcher }
-    & $compiler @common @payload /reference:Microsoft.CSharp.dll '/resource:Start-CoDirex.ps1,Startup' '/resource:Install-CoDirex.ps1,Install' /win32icon:CoDirex.ico "/out:$target" Desktop.cs Launcher.cs PairWindow.cs EnhancementTray.cs SkydiveRoute.cs
+    & $compiler @common @payload /reference:Microsoft.CSharp.dll '/resource:Start-CoDirex.ps1,Startup' '/resource:Install-CoDirex.ps1,Install' /win32icon:CoDirex.ico "/out:$target" Desktop.cs Home.cs HomeTray.cs Launcher.cs PairWindow.cs EnhancementTray.cs SkydiveRoute.cs
     if ($LASTEXITCODE) { throw 'Could not compile the Start menu launcher.' }
     if ($TestRelay) {
         & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -File "$PSScriptRoot\skydive\tests\firewall.ps1" -Launcher $target

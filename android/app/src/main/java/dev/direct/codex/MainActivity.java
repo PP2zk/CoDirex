@@ -30,7 +30,6 @@ public final class MainActivity extends Ui {
     private final Thumbnails thumbnails=new Thumbnails();
     private final ExecutorService network = Executors.newFixedThreadPool(3);
     private static final class Workspace {
-        final Map<String,String> drafts=new HashMap<>();
         final Map<String,String> sentFromHead=new HashMap<>();
         final Map<String,String> providers=new HashMap<>();
         final Map<String,ModelPicker.Choice> settings=new HashMap<>();
@@ -39,7 +38,7 @@ public final class MainActivity extends Ui {
     }
     private final Map<String,Workspace> workspaces=new HashMap<>();
     private Workspace workspace=new Workspace();
-    private Map<String,String> drafts=workspace.drafts;
+    private Map<String,String> drafts;
     private Map<String,String> overrideProviders=workspace.providers;
     private Map<String,ModelPicker.Choice> turnSettings=workspace.settings;
     private Map<String,ArrayList<Attachment>> selections=workspace.selections;
@@ -115,7 +114,6 @@ public final class MainActivity extends Ui {
             if (removed) workspaces.remove(Alerts.key(pc));
             else workspaces.put(Alerts.key(pc),workspace);
             workspace=next==null?new Workspace():workspaces.getOrDefault(Alerts.key(next),new Workspace());
-            drafts=workspace.drafts;
             overrideProviders=workspace.providers;
             turnSettings=workspace.settings;
             selections=workspace.selections;
@@ -125,9 +123,10 @@ public final class MainActivity extends Ui {
             if (!removed) Alerts.switched(this);
         }
         pc=next;
+        drafts=Drafts.forComputer(pc);
         threads=pc==null?null:new Threads();
         if (pc==null) { show(new Connect()); return; }
-        if (keepSettings==null) show(threads);
+        if (keepSettings==null) show(pc.tavern?new Tavern():threads);
         else {
             keepSettings.listOpen=false;
             keepSettings.renderComputers();
@@ -188,7 +187,25 @@ public final class MainActivity extends Ui {
         vault.observe(pairingChanges,true);
         try { pc = vault.load(); }
         catch (Exception ex) { toast("Couldn’t read the saved connection. Pair again."); }
-        if (pc == null) show(new Connect()); else {home(); route(getIntent());}
+        drafts=Drafts.forComputer(pc);
+        if (pc == null) show(new Connect());
+        else {
+            home();
+            if (state==null) route(getIntent());
+            else if (!pc.tavern && Alerts.key(pc).equals(state.getString("host"))) {
+                String id=state.getString("chat");
+                if ("newChat".equals(id)) show(new NewChat());
+                else if (id!=null) openThread(id);
+            }
+        }
+    }
+
+    @Override protected void onSaveInstanceState(Bundle state) {
+        super.onSaveInstanceState(state);
+        if (current instanceof Chat chat) {
+            state.putString("host",Alerts.key(pc));
+            state.putString("chat",chat.id);
+        }
     }
 
     @Override protected void onNewIntent(Intent intent) {
@@ -196,11 +213,16 @@ public final class MainActivity extends Ui {
         route(intent);
     }
     void route(Intent intent) {
-        if (pc==null || intent==null) return;
-        if ((current instanceof Chat c && c.sending)) {toast("Wait for the pending message.");return;}
+        if (pc==null || intent==null || (intent.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY)!=0) return;
+        if (current instanceof Chat chat && chat.id.equals(intent.getStringExtra("thread"))
+                && Alerts.key(pc).equals(intent.getStringExtra("computer"))) return;
+        if ((current instanceof Chat c && c.sending) || (current instanceof Tavern t && t.writing)) {toast("Wait for the pending message.");return;}
         if (intent.getBooleanExtra("settings",false)) {show(new Connect());return;}
         String id=intent.getStringExtra("thread");
-        if (id==null || !Alerts.key(pc).equals(intent.getStringExtra("computer"))) return;
+        if (pc.tavern || id==null || !Alerts.key(pc).equals(intent.getStringExtra("computer"))) return;
+        openThread(id);
+    }
+    private void openThread(String id) {
         try {
             UUID.fromString(id);
             show(new Chat(new JSONObject().put("id",id).put("title","Loading…")));
@@ -293,7 +315,152 @@ public final class MainActivity extends Ui {
         }
     }
 
-    private void home() { threads = new Threads(); show(threads); }
+    private void home() { threads = new Threads(); show(pc.tavern?new Tavern():threads); }
+
+    private final class Tavern extends Screen {
+        final Pc host=pc;
+        final LinearLayout top=box(true), heading=box(false), bar=box(true);
+        final TextView title=single("SillyTavern",18,TEXT,true), state=single(host.displayName(),13,MUTED,false);
+        final EditText text=field("Message character",true);
+        final TextView send=button("Send",GREEN,WHITE,()->request("send"));
+        final ListView list=new ListView(MainActivity.this);
+        final List<JSONObject> rows=new ArrayList<>();
+        String mode="cards",card="",chat="",session="",pending="",warning="";
+        boolean writing;
+        long revision=-1;
+        int offset;
+        final BaseAdapter adapter=new BaseAdapter(){
+            public int getCount(){return rows.size();}
+            public JSONObject getItem(int i){return rows.get(i);}
+            public long getItemId(int i){return i+offset;}
+            public int getViewTypeCount(){return 2;}
+            public int getItemViewType(int i){return mode.equals("chat")?1:0;}
+            public View getView(int i,View old,ViewGroup parent){
+                JSONObject item=getItem(i);
+                boolean message=mode.equals("chat"),user=item.optBoolean("user");
+                TextView v=old==null?label("",16,TEXT,false):(TextView)old;
+                String value=item.optString("label");
+                v.setText(message&&value.trim().isEmpty()?(i==rows.size()-1&&!send.isEnabled()?"Thinking…":"(No visible text)"):value);
+                v.setGravity(message&&user?Gravity.END:Gravity.START);
+                padding(v,16,message?13:18);
+                v.setBackgroundColor(message&&user?FAINT:Color.TRANSPARENT);
+                return v;
+            }
+        };
+        Tavern(){
+            text.addTextChangedListener(new TextWatcher() {
+                public void beforeTextChanged(CharSequence s,int start,int count,int after) {}
+                public void onTextChanged(CharSequence s,int start,int before,int count) {}
+                public void afterTextChanged(Editable s) {
+                    if (current==Tavern.this) saveDraft();
+                }
+            });
+            padding(top,8,10);
+            top.setGravity(Gravity.CENTER_VERTICAL);
+            top.addView(icon("back","Back",TEXT,this::up));
+            gap(top,6);flex(top,heading);heading.addView(title);heading.addView(state);
+            top.addView(icon("settings","Settings",TEXT,()->{if(!writing){saveDraft();show(new Connect());}}));
+            body.addView(top);line(body);body.addView(note);notice("");
+            flex(body,list);
+            list.setAdapter(adapter);
+            list.setOnItemClickListener((parent,v,i,id)->{
+                if(loading||mode.equals("chat"))return;
+                JSONObject r=rows.get(i);
+                if(mode.equals("cards")){card=r.optString("id");request("history");}
+                else{chat=r.optString("id");request(i==0?"new":"open");}
+            });
+            list.setOnScrollListener(new AbsListView.OnScrollListener(){
+                public void onScrollStateChanged(AbsListView view,int n){}
+                public void onScroll(AbsListView view,int first,int n,int total){
+                    if(first==0&&n>0&&offset>0&&!loading)list.post(()->{
+                        if(current==Tavern.this&&foreground&&mode.equals("chat")&&offset>0&&!loading&&list.getFirstVisiblePosition()==0)request("older");
+                    });
+                }
+            });
+            line(body);bar.setGravity(Gravity.CENTER_VERTICAL);padding(bar,10,8);
+            flex(bar,text);bar.addView(send);body.addView(bar);bar.setVisibility(View.GONE);
+        }
+        String key(){return "tavern/"+card+"/"+chat;}
+        void saveDraft(){
+            if (!mode.equals("chat")) return;
+            if (text.length()==0) drafts.remove(key());
+            else drafts.put(key(),text.getText().toString());
+        }
+        void up(){
+            if(writing)return;
+            if(mode.equals("cards")){show(new Connect());return;}
+            saveDraft();hideKeyboard();fetchVersion++;loading=false;pending="";warning="";
+            request(mode.equals("chat")?"history":"cards");
+        }
+        void refresh(){request(mode.equals("chat")?"tail":mode);}
+        void request(String action){
+            boolean sending=action.equals("send");
+            String draft=text.getText().toString();
+            if(sending&&draft.trim().isEmpty())return;
+            if(loading){if(sending&&!writing)pending=text.getText().toString();return;}
+            main.removeCallbacks(tick);
+            writing=sending||action.equals("new");
+            if(writing){send.setEnabled(false);state.setText(sending?"Sending…":"Creating…");}
+            String id=UUID.randomUUID().toString(),c=card,h=chat,s=session;
+            long rev=revision;
+            int start=offset;
+            fetch(()->host.post("/tavern",new JSONObject().put("action",action).put("card",c).put("chat",h)
+                .put("text",sending?draft:"").put("id",id).put("revision",rev).put("session",s).put("before",start)),r->{
+                writing=false;
+                if(sending){
+                    warning=r.optBoolean("rejected")?"Send blocked. Draft kept.":"";
+                    if(warning.isEmpty()&&draft.equals(text.getText().toString())){text.setText("");saveDraft();}
+                }
+                send.setEnabled(!r.optBoolean("busy"));
+                if(!r.optBoolean("unchanged"))render(action,r);
+                state.setText(r.optString("state"));notice(warning);
+                send.setAlpha(send.isEnabled()?1f:.45f);
+                if(!pending.isEmpty()){
+                    String queued=pending;pending="";
+                    if(rev==revision&&send.isEnabled()&&queued.equals(text.getText().toString())){request("send");return;}
+                    notice("Chat changed. Check your draft before sending.");
+                }
+                if(mode.equals("chat"))later(r.optBoolean("busy")?240:1200);
+            },e->{
+                if(writing)warning="Check the latest chat before retrying.";
+                pending="";writing=false;send.setEnabled(false);
+                state.setText("Check connection");notice(e+" "+warning);
+                if(mode.equals("chat"))later(2400);
+                else if(action.equals("cards")||action.equals("history"))later(3000);
+            });
+        }
+        void render(String action,JSONObject r){
+            String next=r.optString("mode");
+            boolean chatting=next.equals("chat"),opening=action.equals("open")||action.equals("new");
+            if(opening){
+                chat=r.optString("chat");text.setText(drafts.getOrDefault(key(),""));warning="";
+            }
+            title.setText(r.optString("title"));
+            bar.setVisibility(chatting?View.VISIBLE:View.GONE);
+            JSONArray items=r.optJSONArray("items");
+            int first=list.getFirstVisiblePosition(),y=list.getChildCount()==0?0:list.getChildAt(0).getTop();
+            boolean bottom=list.getLastVisiblePosition()>=rows.size()-1;
+            boolean older=action.equals("older")&&revision==r.optLong("revision")&&r.optInt("offset")+items.length()==offset;
+            int index=0,oldOffset=offset;
+            if(!older){
+                int tail=r.optInt("offset");
+                if(chatting&&!opening&&oldOffset<=tail&&tail-oldOffset<rows.size()&&session.equals(r.optString("session"))){
+                    index=tail-oldOffset;
+                    rows.subList(index,rows.size()).clear();
+                }else rows.clear();
+            }
+            mode=next;
+            if(mode.equals("history")){JSONObject item=new JSONObject();try{item.put("label","+  New chat");}catch(JSONException ignored){}rows.add(item);index++;}
+            for(int i=0;i<items.length();i++)rows.add(index+i,items.optJSONObject(i));
+            revision=r.optLong("revision",-1);session=r.optString("session");
+            offset=chatting&&!older&&index>0?oldOffset:r.optInt("offset");
+            list.setStackFromBottom(chatting);adapter.notifyDataSetChanged();
+            if(!chatting)list.setSelection(0);
+            else if(older)list.setSelectionFromTop(first+items.length(),y);
+            else if(opening||bottom||action.equals("send"))list.setSelection(rows.size()-1);
+        }
+    }
+
 
     private void show(Screen next) {
         cancelDictation();
@@ -313,6 +480,8 @@ public final class MainActivity extends Ui {
     }
 
     private void back() {
+        if(current instanceof Tavern t){if(t.mode.equals("cards"))finish();else t.up();return;}
+        if(current instanceof Connect setup&&pc!=null&&pc.tavern&&setup.expanded==null&&!setup.editing&&setup.pairing==null){home();return;}
         if (current instanceof Connect setup && setup.expanded!=null) {setup.collapseActions();return;}
         if (current instanceof Connect setup && (setup.editing || setup.pairing!=null) && pc!=null) {
             if (setup.pairing!=null) network.execute(setup.pairing::cancelPairing);
@@ -343,7 +512,7 @@ public final class MainActivity extends Ui {
         restoreNotifications();
     }
     private void restoreNotifications() {
-        if (pc!=null && Alerts.enabled(this) && getSystemService(android.app.NotificationManager.class).areNotificationsEnabled()
+        if (pc!=null && !pc.tavern && Alerts.enabled(this) && getSystemService(android.app.NotificationManager.class).areNotificationsEnabled()
             && (Build.VERSION.SDK_INT<33 || checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)==0))
             Alerts.configure(this,true);
     }
@@ -2732,6 +2901,7 @@ public final class MainActivity extends Ui {
                         });
                     }
                     if (s.length()>0) alignDraftCaret();
+                    if (current!=Chat.this) return;
                     if (s.length()==0) drafts.remove(id); else drafts.put(id,s.toString());
                     buttons();
                 }

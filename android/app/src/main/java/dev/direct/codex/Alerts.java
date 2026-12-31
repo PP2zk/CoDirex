@@ -242,11 +242,16 @@ public final class Alerts extends Service {
         manager=getSystemService(NotificationManager.class);
         completionChannel=channels(this);
         routes=new RouteWatch(this,main,this::retryNow);
-        Intent settings=new Intent(this,MainActivity.class).putExtra("settings",true);
         startForeground(1,new Notification.Builder(this,WATCH)
             .setSmallIcon(R.drawable.notify).setContentTitle("CoDirex")
             .setContentText("Watching for replies and requests").setOngoing(true)
-            .setContentIntent(PendingIntent.getActivity(this,1,settings,PendingIntent.FLAG_IMMUTABLE)).build());
+            .setContentIntent(settingsIntent(this)).build());
+    }
+
+    static PendingIntent settingsIntent(Context context) {
+        Intent settings=new Intent(context,MainActivity.class).putExtra("settings",true)
+            .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP|Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        return PendingIntent.getActivity(context,1,settings,PendingIntent.FLAG_IMMUTABLE);
     }
 
     @Override public int onStartCommand(Intent i,int flags,int startId) {
@@ -286,7 +291,7 @@ public final class Alerts extends Service {
         if (closed || !enabled(this) || !manager.areNotificationsEnabled()) { stopSelf(); return; }
         try {
             Pc pc=new Vault(this).load();
-            if (pc==null || !pc.hasCertificate()) { stopSelf(); return; }
+            if (pc==null || pc.tavern || !pc.hasCertificate()) { stopSelf(); return; }
             String host=key(pc);
             String target=host+"@"+pc.address;
             if (socket!=null && target.equals(endpoint) && session==generation) return;

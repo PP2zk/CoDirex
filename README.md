@@ -51,6 +51,25 @@ For new chats, **Computer default** follows the desktop account's saved local pe
 4. Install the APK. Enter the PC address and port (default **8731**) on your phone and tap **Connect**. On the PC, enter the six-digit PIN shown on your phone within two minutes. Cancel unsolicited pairing requests.
 5. Try a disposable chat first. Open **Settings** on Android to enable chat notifications. Background questions and approvals use the **Completed chats** channel. Tap a notification to open the chat. If alerts arrive late, use **Battery settings** to review background usage. On HyperOS, choose **No restrictions** under Battery saver. If your phone offers **Autostart settings**, allow CoDirex to start in the background. Check lock-screen privacy if conversation titles are sensitive.
 
+## Optional standalone Codex instances
+
+Open **CoDirex Settings** and choose **Standalone instances**. Give the instance a name, choose its Codex home folder and Codex executable, and assign an unused phone TCP port. Start any local model service yourself. For phone access, clear **Local only** and check the trusted adapters before you save.
+
+Choose **Start** or create a **Desktop shortcut**. Add the address and port as another computer on Android and pair it separately. Each instance uses its own Codex configuration for permissions. You can respond to approval requests from the phone. Stop standalone instances before updating the companion.
+
+Android keeps unsent text in memory by computer and chat. Switching chats or recreating the screen keeps the draft while the process survives. Ending the process discards it.
+
+## Optional SillyTavern connection
+
+Use matching Android and Windows builds with `CoDirexLauncher.exe` beside `CoDirex.exe`. This mode supports an installed SillyTavern 1.18.0 with its dependencies, Node on PATH and the default single user. Start the model backend yourself. Save work and stop any other Tavern server on port 8000 first.
+
+1. From the companion directory run `.\CoDirex.exe --tavern "D:\Apps\SillyTavern" 192.168.1.10:8733`. Substitute the installation folder and a trusted PC IPv4 address reachable from Android. No firewall rule is installed.
+2. Open or reload [the local Tavern tab](http://127.0.0.1:8000/) in your existing browser. Keep it running and connected to the model. The companion starts the server with an in-memory adapter without launching Chrome or modifying installed scripts. A frozen or closed tab interrupts access. Resume or reload it and reopen the conversation before retrying.
+3. On Android add a computer using the chosen IP and port and pair by PIN. Select a character and open a conversation or tap **New chat**. The phone controls the connected tab, including its active conversation. Messages use Tavern generation and save to its normal history. Finish desktop edits and clear the desktop draft before switching or sending.
+4. Use Ctrl+C after generation and saving finish. Run `.\CoDirex.exe --tavern --devices` or `.\CoDirex.exe --tavern --unpair <ID>` to manage this separate pairing store. The normal Codex companion can run alongside it on a different port.
+
+Only single-character text is supported. No group chat, attachments, slash commands, macro input or background alerts. Check history before retrying an uncertain send. For isolated testing append a data directory and a config YAML path, in that order, to the startup command.
+
 ## Operation and recovery
 
 - Each phone remembers the latest completed reply it has seen in each chat. Its blue dot stays until you read that reply on the phone or 24 hours pass, even if a queued task starts. Forgetting a computer clears its read history. CoDirex only sends notifications for replies less than an hour old, including after reconnecting. Delivered notifications have no automatic timeout. Reading the reply on this phone clears both. Dismissing a notification leaves the dot intact.

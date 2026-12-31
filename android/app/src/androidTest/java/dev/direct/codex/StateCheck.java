@@ -136,6 +136,12 @@ public final class StateCheck extends Instrumentation {
             }
             if (vault.load()!=null || !Alerts.prefs(app).getAll().isEmpty())
                 throw new AssertionError("Use a clean test profile");
+            if ("drafts".equals(fixture)) {
+                DraftCheck.run(this,vault);
+                result.putString("checks","Drafts passed");
+                finish(Activity.RESULT_OK,result);
+                return;
+            }
             Pc a=new Pc("10.0.2.2:8731","a",new byte[]{1,2,3});
             Pc b=new Pc("10.0.2.3:8732","b",new byte[]{4,5,6});
             a.pairedAt=99;
