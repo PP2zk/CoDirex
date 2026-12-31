@@ -23,6 +23,7 @@ async function submitDesktopForm({ID, TurnID, HeadID, Text, Commit, Prepare, Pro
         if (!routed && typeof state?.location?.pathname === "string") {
             const destination = state.navigation?.location?.pathname;
             if (destination && destination !== expected) return "missing";
+            if (!Prompt && destination === expected) return "loading";
             if (state.location.pathname !== expected)
                 return destination === expected ? "loading" : "missing";
             routed = true;
@@ -108,6 +109,7 @@ async function submitDesktopForm({ID, TurnID, HeadID, Text, Commit, Prepare, Pro
         return "loading";
     }
     if (!Commit) return "ready";
-    await edit(Text);
+    // After this boundary an exception cannot establish that nothing ran.
+    try { await edit(Text); } catch { return "invokeError"; }
     return "sent";
 }

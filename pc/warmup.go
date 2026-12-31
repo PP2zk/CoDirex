@@ -131,6 +131,17 @@ func (r *desktopResidency) reply(line []byte) {
 	}
 }
 
+func (r *desktopResidency) resuming(id string) bool {
+	r.Lock()
+	defer r.Unlock()
+	for _, q := range r.pending {
+		if q.thread == id && q.method == "thread/resume" {
+			return true
+		}
+	}
+	return false
+}
+
 func (r *desktopResidency) needsResume(id string) bool {
 	r.Lock()
 	defer r.Unlock()

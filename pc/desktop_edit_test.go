@@ -339,3 +339,96 @@ func TestDiscoverEditor(t *testing.T) {
 		}
 	}
 }
+
+func TestEditRediscovery(t *testing.T) {
+	for _, tc := range []struct {
+		ack, next string
+		want      error
+		checks    int
+	}{
+		{"loading", "sent", nil, 2}, {"loading", "loading", editorLoading, 2}, {"loading", "changed", changed, 2},
+		{"stale", "", changed, 1}, {"missing", "", noEditor, 1}, {"invokeError", "", uncertainEdit, 1},
+		{"evaluateError", "", uncertainEdit, 1}, {"disconnected", "", uncertainEdit, 1}, {"privatePayload", "", uncertainEdit, 1},
+	} {
+		t.Run(tc.ack+tc.next, func(t *testing.T) {
+			pipe := fmt.Sprintf("\\\\.\\pipe\\CoDirex-test-%d-%d", os.Getpid(), time.Now().UnixNano())
+			ln, err := winio.ListenPipe(pipe, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer ln.Close()
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			calls := make(chan int, 1)
+			go func() {
+				count := 0
+				defer func() { calls <- count }()
+				for i, ack := range []string{tc.ack, tc.next} {
+					if ack == "" {
+						return
+					}
+					c, err := ln.Accept()
+					if err != nil {
+						return
+					}
+					defer c.Close()
+					enc, dec := json.NewEncoder(c), json.NewDecoder(c)
+					var input editInput
+					if dec.Decode(&input) != nil || input.Rediscover != (i == 1) {
+						return
+					}
+					enc.Encode("ready")
+					var commit string
+					if dec.Decode(&commit) != nil || commit != "commit" {
+						return
+					}
+					count++
+					if ack != "disconnected" {
+						enc.Encode(ack)
+					}
+				}
+			}()
+			trace := &editTrace{start: time.Now()}
+			q := request{trace: trace, receipt: &editReceipt{trace: trace, done: make(chan struct{})}}
+			checks := 0
+			err = desktopEditor(pipe)(ctx, q, func() error {
+				checks++
+				if checks == 2 && tc.next == "changed" {
+					return changed
+				}
+				return nil
+			})
+			if err != tc.want || checks != tc.checks {
+				t.Fatalf("got %v, checked %d times", err, checks)
+			}
+			want := tc.checks
+			if tc.next == "changed" {
+				want--
+			}
+			if n := <-calls; n != want {
+				t.Fatalf("commit count %d", n)
+			}
+			if strings.Contains(trace.stages.String(), "privatePayload") {
+				t.Fatal("logged raw result")
+			}
+		})
+	}
+}
+
+func TestEditResumeScope(t *testing.T) {
+	var r desktopResidency
+	r.track("thread/resume", json.RawMessage("1"), fixtureThread)
+	r.track("thread/resume", json.RawMessage("2"), fixtureThread)
+	r.track("thread/unsubscribe", json.RawMessage("3"), queueThread)
+	if !r.resuming(fixtureThread) || r.resuming(queueThread) {
+		t.Fatal("wrong scope")
+	}
+	r.reply([]byte("{\"id\":1,\"error\":{}}"))
+	if !r.resuming(fixtureThread) {
+		t.Fatal("still resuming")
+	}
+	r.reply([]byte("{\"id\":2,\"result\":{}}"))
+	if r.resuming(fixtureThread) {
+		t.Fatal("already finished")
+	}
+}

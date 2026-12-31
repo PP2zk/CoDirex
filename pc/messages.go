@@ -245,6 +245,42 @@ func (t thread) acceptsEdit() bool {
 		(t.CanAcceptDirectInput == nil || *t.CanAcceptDirectInput)
 }
 
+// A mounted transcript may still be showing cached rows during thread/resume.
+// Wait only for this desktop thread, within the original action deadline.
+func (s *service) readyForEdit(ctx context.Context, q request, b *broker) (thread, error) {
+	if b == nil {
+		return s.read(ctx, q.ID)
+	}
+	// Leave time on the desktop pipe for discovery and validation.
+	wait, cancel := context.WithTimeout(ctx, pipeTimeout-editDiscoveryTimeout)
+	defer cancel()
+	waiting := false
+	for {
+		if !b.residency.resuming(q.ID) {
+			t, err := s.read(ctx, q.ID)
+			if err != nil {
+				return t, err
+			}
+			if t.Status.Type != "notLoaded" && !b.residency.resuming(q.ID) {
+				if waiting {
+					q.trace.mark("resumeReady")
+				}
+				return t, nil
+			}
+		}
+		if !waiting {
+			q.trace.mark("waitResume")
+			waiting = true
+		}
+		select {
+		case <-wait.Done():
+			q.trace.mark("resumeTimeout")
+			return thread{}, editorLoading
+		case <-time.After(75 * time.Millisecond):
+		}
+	}
+}
+
 func (s *service) replaceFrom(ctx context.Context, q request, initial thread) error {
 	expires := time.Now().Add(editTimeout)
 	if deadline, ok := ctx.Deadline(); ok && deadline.Before(expires) {
@@ -278,7 +314,7 @@ func (s *service) replaceFrom(ctx context.Context, q request, initial thread) er
 	q.trace.mark("find")
 	err := s.editor(ctx, q, func() error {
 		q.trace.mark("recheck")
-		t, err := s.read(ctx, q.ID)
+		t, err := s.readyForEdit(ctx, q, b)
 		if err != nil {
 			return err
 		}
@@ -292,6 +328,10 @@ func (s *service) replaceFrom(ctx context.Context, q request, initial thread) er
 			return err
 		}
 		if b != nil {
+			if b.residency.resuming(q.ID) {
+				q.trace.mark("resumeDuringCheck")
+				return editorLoading
+			}
 			q.trace.mark("submit")
 			b.editReceipt.Store(receipt)
 			s.editResults.Store(q.RequestID, receipt)

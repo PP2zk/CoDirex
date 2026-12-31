@@ -35,6 +35,7 @@ const (
 )
 
 var noEditor = errors.New("Desktop editor unavailable. Open this message in ChatGPT with CoDirex and try again.")
+var editorLoading = errors.New("Desktop is still loading this chat. No edit was submitted. Try again when it opens.")
 var uncertainEdit = errors.New("Desktop edit not confirmed. Check the chat before retrying.")
 
 // Only fixed companion operations cross the desktop pipe.
@@ -48,6 +49,7 @@ type editInput struct {
 	IndexStatus                  string `json:",omitempty"`
 	OpenSkydive                  bool   `json:",omitempty"`
 	receipt                      *editReceipt
+	Rediscover                   bool `json:",omitempty"`
 	ID, TurnID, HeadID, Text     string
 	Prediction, Activity, Warmup bool
 	Unloaded                     bool          `json:",omitempty"`
@@ -63,7 +65,15 @@ type editInput struct {
 
 func desktopEditor(pipe string) func(context.Context, request, func() error) error {
 	return func(ctx context.Context, q request, validate func() error) error {
-		return submitDesktop(ctx, pipe, editInput{receipt: q.receipt, ID: q.ID, TurnID: q.TurnID, HeadID: q.HeadID, Text: q.Text}, validate)
+		input := editInput{receipt: q.receipt, ID: q.ID, TurnID: q.TurnID, HeadID: q.HeadID, Text: q.Text}
+		err := submitDesktop(ctx, pipe, input, validate)
+		// Only a pre-invocation response permits a new discovery and full revalidation.
+		if err != editorLoading || ctx.Err() != nil {
+			return err
+		}
+		q.trace.mark("rediscover")
+		input.Rediscover = true
+		return submitDesktop(ctx, pipe, input, validate)
 	}
 }
 
@@ -94,6 +104,14 @@ func submitDesktop(ctx context.Context, pipe string, input editInput, validate f
 	if dec.Decode(&state) != nil {
 		return noEditor
 	}
+	if input.receipt != nil && state != "ready" {
+		switch state {
+		case "stale", "open", "ambiguous", "history", "missing":
+			input.receipt.trace.mark("probe_" + state)
+		default:
+			input.receipt.trace.mark("probeUnavailable")
+		}
+	}
 	switch state {
 	case "ready":
 	case "stale":
@@ -119,6 +137,9 @@ func submitDesktop(ctx context.Context, pipe string, input editInput, validate f
 		return ctx.Err()
 	}
 	if enc.Encode("commit") != nil {
+		if input.receipt != nil {
+			input.receipt.trace.mark("commitWrite")
+		}
 		return uncertainEdit
 	}
 	if e := input.receipt; e != nil {
@@ -127,19 +148,42 @@ func submitDesktop(ctx context.Context, pipe string, input editInput, validate f
 			return uncertainEdit
 		}
 		owned = false
-		finished := make(chan struct{})
+		finished := make(chan string, 1)
 		go func() {
 			defer c.Close()
-			defer close(finished)
 			var ack string
-			if dec.Decode(&ack) == nil && ack == "sent" && e.plan == nil {
+			if dec.Decode(&ack) != nil {
+				ack = "disconnected"
+			}
+			if ack == "sent" && e.plan == nil {
 				e.confirm()
 			}
+			finished <- ack
 		}()
 		select {
 		case <-ctx.Done():
+			e.trace.mark("ackDeadline")
 		case <-e.done:
-		case <-finished:
+		case ack := <-finished:
+			// Never log arbitrary page results, exception messages or input.
+			switch ack {
+			case "loading", "missing", "unsupported", "ambiguous", "stale":
+				e.trace.mark("before_" + ack)
+				if ack == "loading" {
+					return editorLoading
+				}
+				if ack == "stale" {
+					return changed
+				}
+				if ack == "ambiguous" {
+					return errors.New("Multiple desktop editors match this chat. Close duplicate views and retry.")
+				}
+				return noEditor
+			case "invokeError", "disconnected", "sent", "evaluateError", "scriptError":
+				e.trace.mark("ack_" + ack)
+			default:
+				e.trace.mark("ackUnknown")
+			}
 		}
 		if e.confirmed.Load() {
 			return nil
@@ -343,10 +387,19 @@ func (d *desktopPipe) evaluate(ctx context.Context, sid string, input editInput,
 	if err != nil {
 		return ""
 	}
-	var response struct{ Result struct{ Value string } }
+	var response struct {
+		Result           struct{ Value string }
+		ExceptionDetails json.RawMessage
+	}
 	err = d.call(ctx, sid, "Runtime.evaluate", object{"expression": "(" + desktopScript + ")(" + string(data) + ")", "awaitPromise": true, "returnByValue": true}, &response)
 	if err != nil {
+		if commit && input.Prompt == nil {
+			return "evaluateError"
+		}
 		return ""
+	}
+	if commit && input.Prompt == nil && len(response.ExceptionDetails) > 0 {
+		return "scriptError"
 	}
 	return response.Result.Value
 }
@@ -560,6 +613,9 @@ func (d *desktopPipe) findEditor(parent context.Context, input editInput, open f
 		}
 		if visible {
 			ctx = discovery
+		}
+		if !visible && input.Rediscover {
+			return "", "missing"
 		}
 		if !visible && !opened {
 			opened = true
