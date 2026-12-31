@@ -205,7 +205,7 @@ func TestProjectionBoundaries(t *testing.T) {
 			t.Fatal("automation fell back")
 		}
 		event := func(trigger string) {
-			line := fmt.Sprintf(`{"type":"event_msg","payload":{"type":"task_started","turn_id":"%s","turn_attribution":{"turn_id":"%s","turn_trigger":"%s"}}}`, next, next, trigger)
+			line := fmt.Sprintf(`{"ordinal":29,"type":"event_msg","payload":{"type":"task_started","turn_id":"%[1]s","root_turn_id":"%[1]s","turn_attribution":{"turn_id":"%[1]s","root_turn_id":"%[1]s","turn_trigger":"%[2]s"}}}`, next, trigger)
 			data := append(bytes.Clone(raw), []byte(line+"\n")...)
 			if err := os.WriteFile(path, data, 0600); err != nil {
 				t.Fatal(err)
@@ -224,6 +224,26 @@ func TestProjectionBoundaries(t *testing.T) {
 		if len(projectedItems(context.Background(), home, live, active)) != 1 {
 			t.Fatal("resume fell back")
 		}
+		// Native resume after an ordinary user turn must not synthesize a
+		// second copy of the question or inherit an automation identity.
+		exec(fmt.Sprintf(`UPDATE thread_turns SET rollout_end_byte_offset=%d WHERE status='interrupted';
+ UPDATE thread_items SET item_json='{"type":"userMessage","id":"ask"}',item_type='userMessage' WHERE item_id='ask';`, len(raw)))
+		if rows := projectedItems(context.Background(), home, live, active); len(rows) != 1 || rows[0].Item.ID != "cmd" {
+			t.Fatal("ordinary resume lost or duplicated items")
+		}
+		if ok, job := resumedTask(home, path, leaf, next); !ok || job != "" {
+			t.Fatal("wrong ordinary resume classification")
+		}
+		event("composer")
+		if projectedItems(context.Background(), home, live, active) != nil {
+			t.Fatal("not a resume")
+		}
+		event("resume_interrupted_task")
+		exec("UPDATE thread_turns SET rollout_end_byte_offset=100 WHERE status='interrupted'")
+		if projectedItems(context.Background(), home, live, active) != nil {
+			t.Fatal("discontinuous resume")
+		}
+		exec(`UPDATE thread_items SET item_json='{"type":"functionCallOutput","id":"ask","name":"automation_run","namespace":"agent","kind":"automation","output":"<heartbeat><automation_id>job</automation_id>"}',item_type='functionCallOutput' WHERE item_id='ask';`)
 		exec(fmt.Sprintf(`UPDATE thread_turns SET status='completed',completed_at=105,rollout_end_ordinal=33,rollout_end_byte_offset=200,final_agent_item_id='end' WHERE turn_id='%s';
  INSERT INTO thread_items VALUES('%s','%s','{"id":"end","type":"agentMessage","phase":"final_answer","text":"Body\n<heartbeat><automation_id>job</automation_id><decision>DONT_NOTIFY</decision><message>summary</message></heartbeat>"}','end',8,9,32,32,'agentMessage');`, next, leaf, next))
 		svc := &service{projectionHome: home}
@@ -624,5 +644,37 @@ func TestActiveLeafReplay(t *testing.T) {
 			}
 		}
 		t.Logf("first full frame %s, %d ordered messages", elapsed, len(msgs))
+	}
+}
+
+func TestStableTurnRows(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		live     bool
+		failures []string
+		attempts int
+		hit      bool
+	}{
+		{"active burst", true, []string{"file_changed", "index_lag", "file_changed"}, 4, true},
+		{"earlier turn", false, []string{"file_changed", "file_changed"}, 3, true},
+		{"still changing", true, []string{"file_changed", "file_changed", "file_changed", "file_changed"}, 4, false},
+		{"invalid after race", true, []string{"file_changed", "duplicate_ordinal"}, 2, false},
+		{"unknown completed item", false, []string{"unknown_item"}, 1, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			trace := &historyTrace{}
+			ctx := context.WithValue(context.Background(), historyTraceKey{}, trace)
+			n := 0
+			rows := stableTurnRows(ctx, trace, tc.live, func() []entry {
+				n++
+				if n <= len(tc.failures) {
+					return historyMiss(ctx, tc.failures[n-1])
+				}
+				return []entry{{TurnID: "fresh"}}
+			})
+			if n != tc.attempts || (rows != nil) != tc.hit || tc.hit && trace.reason != "" {
+				t.Fatal(n, trace)
+			}
+		})
 	}
 }

@@ -126,20 +126,14 @@ func (s *service) turnMessages(ctx context.Context, t thread, tr turn, preview f
 	start := time.Now()
 	trace := &historyTrace{}
 	projectionCtx := context.WithValue(ctx, historyTraceKey{}, trace)
-	indexed := projectedItems(projectionCtx, s.projectionHome, t, tr)
-	if tr.Status == "inProgress" && t.Status.Type == "active" && s.projectionHome != "" && t.HistoryMode == "paginated" && ok {
-		// The file can advance just before its SQLite transaction commits.
-		// Retry once on the same authorized leaf, then let Desktop answer.
-		if indexed == nil && tr.RootTurnID == tr.ID {
-			select {
-			case <-ctx.Done():
-				return turnContent{}, ctx.Err()
-			case <-time.After(35 * time.Millisecond):
-				trace.retried = trace.reason
-				trace.reason = ""
-				indexed = projectedItems(projectionCtx, s.projectionHome, t, tr)
-			}
-		}
+	live := tr.Status == "inProgress" && t.Status.Type == "active" && s.projectionHome != "" && t.HistoryMode == "paginated" && ok
+	indexed := stableTurnRows(projectionCtx, trace, live && tr.RootTurnID == tr.ID, func() []entry {
+		return projectedItems(projectionCtx, s.projectionHome, t, tr)
+	})
+	if ctx.Err() != nil {
+		return turnContent{}, ctx.Err()
+	}
+	if live {
 		if indexed != nil {
 			indexed, trace.reason = b.tail.merge(id, tr.ID, indexed)
 		}
@@ -230,5 +224,32 @@ func markFinal(messages []object, tr turn) {
 		} else {
 			delete(m, "timeMs")
 		}
+	}
+}
+
+// Discard a racing snapshot in full. A burst can span the first retry.
+// Keep the original live retry for other misses and bound extra attempts
+// to transient file/index races, including older turns in a growing leaf.
+func stableTurnRows(ctx context.Context, trace *historyTrace, live bool, read func() []entry) []entry {
+	start := time.Now()
+	for attempt := 0; ; attempt++ {
+		rows := read()
+		if rows != nil || ctx.Err() != nil {
+			return rows
+		}
+		race := trace.reason == "file_changed" || trace.reason == "index_lag"
+		if !race && !(live && attempt == 0) || attempt >= 3 || attempt > 0 && time.Since(start) >= time.Second {
+			return nil
+		}
+		delay := 35 * time.Millisecond
+		if trace.reason == "file_changed" && attempt == 0 {
+			delay = 0
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(delay):
+		}
+		trace.retried, trace.reason = trace.reason, ""
 	}
 }

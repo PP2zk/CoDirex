@@ -104,15 +104,21 @@ func resumedTask(home, path, leaf, id string) (bool, string) {
 	current := id
 	resumed := false
 	for {
-		sql := fmt.Sprintf(`SELECT t.rollout_byte_offset, p.turn_id, COALESCE(i.item_json,'')
+		sql := fmt.Sprintf(`SELECT t.rollout_byte_offset, p.turn_id, COALESCE(i.item_json,''), t.rollout_ordinal,
+ EXISTS(SELECT 1 FROM thread_items u WHERE u.thread_id=p.thread_id AND u.turn_id=p.turn_id AND u.item_type='userMessage'),
+ CASE WHEN p.rollout_end_byte_offset=t.rollout_byte_offset AND p.rollout_end_ordinal+1=t.rollout_ordinal
+ AND i.item_type='userMessage' AND i.rollout_ordinal BETWEEN p.rollout_ordinal AND p.rollout_end_ordinal
+ AND i.updated_at_ordinal<=p.rollout_end_ordinal
+ AND NOT EXISTS(SELECT 1 FROM thread_items j WHERE j.thread_id=p.thread_id AND j.turn_id=p.turn_id AND j.rollout_ordinal<=i.rollout_ordinal AND j.item_id<>i.item_id)
+ THEN i.item_id END
  FROM thread_turns t JOIN thread_turns p ON p.thread_id=t.thread_id AND p.rollout_ordinal=(
  SELECT max(q.rollout_ordinal) FROM thread_turns q WHERE q.thread_id=t.thread_id AND q.rollout_ordinal<t.rollout_ordinal)
  LEFT JOIN thread_items i ON i.thread_id=p.thread_id AND i.turn_id=p.turn_id AND i.item_id=p.first_user_item_id
  WHERE t.thread_id='%s' AND t.turn_id='%s' AND t.root_turn_id=t.turn_id AND t.first_user_item_id IS NULL
  AND p.status='interrupted' AND p.root_turn_id=p.turn_id AND p.rollout_end_ordinal<t.rollout_ordinal
- AND NOT EXISTS(SELECT 1 FROM thread_items u WHERE u.thread_id=t.thread_id AND u.turn_id IN (t.turn_id,p.turn_id) AND u.item_type='userMessage')`, leaf, current)
+ AND NOT EXISTS(SELECT 1 FROM thread_items u WHERE u.thread_id=t.thread_id AND u.turn_id=t.turn_id AND u.item_type='userMessage')`, leaf, current)
 		var row []string
-		if !readProjection(filepath.Join(home, "thread_history_1.sqlite"), sql, func(cols []string) bool { row = cols; return true }) || len(row) != 3 || !uuid.MatchString(row[1]) {
+		if !readProjection(filepath.Join(home, "thread_history_1.sqlite"), sql, func(cols []string) bool { row = cols; return true }) || len(row) != 6 || !uuid.MatchString(row[1]) {
 			return resumed, ""
 		}
 		off, err := strconv.ParseInt(row[0], 10, 64)
@@ -121,11 +127,14 @@ func resumedTask(home, path, leaf, id string) (bool, string) {
 		}
 		line, err := bufio.NewReader(io.NewSectionReader(f, off, 1<<20)).ReadBytes('\n')
 		var ev struct {
+			Ordinal int64
 			Type    string
 			Payload struct {
 				Type        string
 				ID          string `json:"turn_id"`
+				Root        string `json:"root_turn_id"`
 				Attribution struct {
+					Root    string `json:"root_turn_id"`
 					Trigger string `json:"turn_trigger"`
 					ID      string `json:"turn_id"`
 				} `json:"turn_attribution"`
@@ -133,6 +142,19 @@ func resumedTask(home, path, leaf, id string) (bool, string) {
 		}
 		if err != nil || json.Unmarshal(line, &ev) != nil || ev.Type != "event_msg" || ev.Payload.Type != "task_started" || ev.Payload.ID != current || ev.Payload.Attribution.ID != current || ev.Payload.Attribution.Trigger != "resume_interrupted_task" {
 			return resumed, ""
+		}
+		// An ordinary interrupted task can resume without a fresh user
+		// message. Verify the contiguous boundary and never carry a user
+		// opener into automation classification or copy it into this turn.
+		if row[4] == "1" {
+			ordinal, err := strconv.ParseInt(row[3], 10, 64)
+			var start item
+			var end [1]byte
+			_, readErr := f.ReadAt(end[:], off-1)
+			valid := current == id && row[5] != "" && err == nil && ordinal > 0 && ev.Ordinal == ordinal &&
+				readErr == nil && end[0] == '\n' && ev.Payload.Root == current && ev.Payload.Attribution.Root == current &&
+				json.Unmarshal([]byte(row[2]), &start) == nil && start.Type == "userMessage" && start.ID == row[5]
+			return resumed || valid, ""
 		}
 		resumed = true
 		if row[2] != "" {
