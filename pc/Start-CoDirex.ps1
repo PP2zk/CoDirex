@@ -12,6 +12,22 @@ $preference = Join-Path $state 'adapters.json'
 $resume = $env:CODIREX_RESUME -eq '1' -and $Launch
 $update = if ($resume) { $env:CODIREX_UPDATE_ATTEMPT }
 Remove-Item Env:CODIREX_RESUME,Env:CODIREX_UPDATE_ATTEMPT -ErrorAction SilentlyContinue
+function Write-RecoveryLog([string]$Stage) {
+    if (!$resume) { return }
+    try {
+        $file = Join-Path $state 'restart.log'
+        $kind = if ($update) { 'update' } else { 'relaunch' }
+        $line = '{0:o} {1} {2}' -f [DateTimeOffset]::Now,$kind,$Stage
+        if ((Test-Path -LiteralPath $file) -and (Get-Item -LiteralPath $file).Length -gt 65536) {
+            Set-Content -LiteralPath $file -Value $line -Encoding ASCII
+        } else { Add-Content -LiteralPath $file -Value $line -Encoding ASCII }
+    } catch { } # Diagnostics must not prevent recovery.
+}
+$recoveryStage = 'preflight'
+trap {
+    Write-RecoveryLog "failed stage=$recoveryStage line=$($_.InvocationInfo.ScriptLineNumber)"
+    break
+}
 $since = [DateTime]::Now.AddSeconds(-15)
 $deadline = [DateTime]::Now.AddSeconds(90)
 do {
@@ -125,7 +141,9 @@ if (!$Check -and !$ResetPairing) {
         if (!(Test-CoDirexUpdateHost $current $desktop $update $since) -or
             $current[0].ProcessId -ne $running[0].ProcessId -or $current[0].CreationDate -ne $running[0].CreationDate -or
             @(Get-DirectServer).Count -or @(Get-NetTCPConnection -State Listen | Where-Object LocalPort -eq $Port).Count) { return }
-        if (!(Exit-CoDirexUpdateHost $current[0] $state $update)) { return }
+        $recoveryStage = 'handoff'
+        if (!(Exit-CoDirexUpdateHost $current[0] $state $update)) { Write-RecoveryLog 'handoff declined'; return }
+        Write-RecoveryLog 'handoff complete'
         $running = @(Get-CoDirexDesktop)
         Assert-DesktopStopped $running
     } elseif ($running.Count) {
@@ -210,6 +228,11 @@ $start.CreateNoWindow = $true
 $start.WorkingDirectory = $env:USERPROFILE
 $start.UseShellExecute = $false
 $env:PSModulePath = $OriginalModules
+# A running older bridge can still supply an empty value during an upgrade.
+$eventsKey = 'CODEX_DESKTOP_RELAUNCH_OPEN_EVENTS'
+if ($update -or [string]::IsNullOrWhiteSpace($start.EnvironmentVariables[$eventsKey])) {
+    $start.EnvironmentVariables.Remove($eventsKey)
+}
 $start.EnvironmentVariables['CODEX_CLI_PATH'] = $bridge
 $start.EnvironmentVariables['DIRECT_REAL_CLI'] = $core
 $start.EnvironmentVariables['DIRECT_BIND'] = $endpoint
@@ -219,17 +242,24 @@ $start.EnvironmentVariables['CODIREX_ADDRESS'] = [string]$Address
 $start.EnvironmentVariables['CODIREX_PORT'] = [string]$Port
 Assert-DesktopStopped @(Get-CoDirexDesktop)
 Write-Output "Starting the desktop app ..."
+$recoveryStage = 'desktop-start'
 $process = [System.Diagnostics.Process]::Start($start)
+$recoveryStage = 'readiness'
 for ($n=0; $n -lt 180; $n++) {
     Start-Sleep -Milliseconds 250
     # A policy change can request a relaunch before the bridge is ready.
-    if ($process.HasExited -and $process.ExitCode -eq 23) { return }
+    if ($process.HasExited -and $process.ExitCode -eq 23) { Write-RecoveryLog 'relaunch requested'; return }
+    if ($resume -and $process.HasExited -and !(Test-Path -LiteralPath $status)) {
+        Write-RecoveryLog "exited before readiness code=$($process.ExitCode)"
+        throw 'Desktop exited before recovery completed. Check the ChatGPT startup log.'
+    }
     if (Test-Path -LiteralPath $status -PathType Leaf) {
         $message = (Get-Content -LiteralPath $status -Raw -Encoding UTF8)
         if (!$message) { continue }
         Remove-Item -LiteralPath $status
         if ($message.Trim() -ne "Ready at $endpoint") { throw $message }
         if ($update) {
+            $recoveryStage = 'listener'
             $listeners = @(Get-NetTCPConnection -State Listen | Where-Object LocalPort -eq $Port)
             $servers = @(Get-DirectServer | Where-Object ExecutablePath -eq $bridge)
             foreach ($ip in $addresses) {
@@ -238,6 +268,7 @@ for ($n=0; $n -lt 180; $n++) {
                 }
             }
         }
+        Write-RecoveryLog 'ready'
         $global:CoDirexPhoneReady = $true
         Write-Output "Ready. Listening on port $Port. Run CoDirexLauncher.exe -Check for details."
         return

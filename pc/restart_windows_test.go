@@ -98,6 +98,16 @@ func TestUpdateHandoff(t *testing.T) {
 		if req, got := r.handoff(root, now); got != tc.want || (req != nil) != (tc.want != "") {
 			t.Fatalf("got %q for %s", got, tc.data)
 		}
+		if req, got := r.handoff(root, now); got != "" {
+			t.Setenv("codex_desktop_relaunch_open_events", "stale")
+			cmd := r.launcher("CoDirex.exe", req)
+			for _, entry := range cmd.Environ() {
+				key, _, _ := strings.Cut(entry, "=")
+				if strings.EqualFold(key, "CODEX_DESKTOP_RELAUNCH_OPEN_EVENTS") {
+					t.Fatal("Store recovery passed empty or stale desktop open events")
+				}
+			}
+		}
 		if r.updateAttempt(root, now.Add(6*time.Minute)) != "" {
 			t.Fatal("stale handoff")
 		}
@@ -105,6 +115,29 @@ func TestUpdateHandoff(t *testing.T) {
 		fresh.started = now
 		if fresh.updateAttempt(root, now) != "" {
 			t.Fatal("previous session")
+		}
+	}
+}
+
+func TestRelaunchEvents(t *testing.T) {
+	const key = "CODEX_DESKTOP_RELAUNCH_OPEN_EVENTS"
+	t.Setenv(key, "stale")
+	for _, events := range []string{"", "  ", "{", `{"filePaths":["a b"],"urls":[],"push":null}`} {
+		req := &restartRequest{Disabled: new(bool), Events: events}
+		cmd := desktopRestart{}.launcher("CoDirex.exe", req)
+		var found []string
+		for _, entry := range cmd.Environ() {
+			k, v, _ := strings.Cut(entry, "=")
+			if strings.EqualFold(k, key) {
+				found = append(found, v)
+			}
+		}
+		if strings.Contains(events, "filePaths") {
+			if !slices.Equal(found, []string{events}) {
+				t.Fatal("valid events changed")
+			}
+		} else if len(found) != 0 {
+			t.Error("invalid or missing events must be absent")
 		}
 	}
 }

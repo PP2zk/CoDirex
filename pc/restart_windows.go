@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -61,7 +62,16 @@ func (r desktopRestart) launcher(exe string, req *restartRequest) *exec.Cmd {
 		args = append(args, "-Port", r.port)
 	}
 	cmd := exec.Command(filepath.Join(filepath.Dir(exe), "CoDirexLauncher.exe"), args...)
-	cmd.Env = append(os.Environ(), "CODIREX_RESUME=1", "CODIREX_RESUMED_AT="+strconv.FormatInt(time.Now().Unix(), 10), "CODEX_CLI_PATH=", "DIRECT_REAL_CLI=", "DIRECT_BIND=", "DIRECT_STATUS=", "CODEX_DESKTOP_RELAUNCH_OPEN_EVENTS="+req.Events, "CODIREX_BROWSER_DISABLED=0")
+	// Desktop treats an empty variable as a JSON payload. Never replay inherited events.
+	const key = "CODEX_DESKTOP_RELAUNCH_OPEN_EVENTS"
+	cmd.Env = slices.DeleteFunc(os.Environ(), func(entry string) bool {
+		name, _, _ := strings.Cut(entry, "=")
+		return strings.EqualFold(name, key)
+	})
+	if json.Valid([]byte(req.Events)) {
+		cmd.Env = append(cmd.Env, key+"="+req.Events)
+	}
+	cmd.Env = append(cmd.Env, "CODIREX_RESUME=1", "CODIREX_RESUMED_AT="+strconv.FormatInt(time.Now().Unix(), 10), "CODEX_CLI_PATH=", "DIRECT_REAL_CLI=", "DIRECT_BIND=", "DIRECT_STATUS=", "CODIREX_BROWSER_DISABLED=0")
 	if *req.Disabled {
 		cmd.Env = append(cmd.Env, "CODIREX_BROWSER_DISABLED=1")
 	}

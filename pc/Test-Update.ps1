@@ -9,7 +9,7 @@ $AppFolder=$root
 $OriginalModules=$env:PSModulePath
 $attempt=[guid]::NewGuid().ToString()
 $env:CODIREX_RESUME='1'
-$env:CODIREX_SOURCE_VERSION='26.1212.2500.0'
+$env:CODIREX_SOURCE_VERSION='26.1218.14179.0'
 $env:CODIREX_UPDATE_ATTEMPT=$attempt
 $fixture=Join-Path $root 'app\ChatGPT.exe'
 foreach($folder in 'app\resources\skydive','OpenAI\Codex\bin\test','Microsoft\WindowsApps','CoDirex') {
@@ -32,6 +32,11 @@ class Fixture {
     static void Main(string[] args) {
         string root=Environment.GetEnvironmentVariable("LOCALAPPDATA");
         if(args[0]=="--codirex-desktop") {
+            string events=Environment.GetEnvironmentVariable("CODEX_DESKTOP_RELAUNCH_OPEN_EVENTS");
+            if(events!=null) {
+                File.WriteAllText(Path.Combine(root,"events"),events);
+                Environment.Exit(41);
+            }
             var listener=new TcpListener(IPAddress.Loopback,int.Parse(Environment.GetEnvironmentVariable("CODIREX_PORT")));
             listener.Start();
             File.WriteAllText(Path.Combine(root,"pid"),System.Diagnostics.Process.GetCurrentProcess().Id.ToString());
@@ -74,7 +79,7 @@ class Fixture {
     $probe.Start()
     $testPort=$probe.LocalEndpoint.Port
     $probe.Stop()
-    function Get-AppxPackage { [pscustomobject]@{Version='26.1212.5555.0';InstallLocation=$root;Status='Ok';PackageFamilyName='OpenAI.Codex_2p2nqsd0c76g0'} }
+    function Get-AppxPackage { [pscustomobject]@{Version='26.1218.20922.0';InstallLocation=$root;Status='Ok';PackageFamilyName='OpenAI.Codex_2p2nqsd0c76g0'} }
     function Get-CimInstance($Filter) {
         if ($Filter -like "*Name='ChatGPT.exe'*") {
             if (!$child.HasExited) { CimCmdlets\Get-CimInstance Win32_Process -Filter "ProcessId=$($child.Id)" }
@@ -122,12 +127,32 @@ class Fixture {
     } finally { $probe.Stop() }
     $env:CODIREX_RESUME='1'
     $env:CODIREX_UPDATE_ATTEMPT=$attempt
+    $env:CODEX_DESKTOP_RELAUNCH_OPEN_EVENTS='stale'
     $result=& "$PSScriptRoot\Start-CoDirex.ps1" -Launch -Address 127.0.0.1 -Port $testPort
     $result
     if (!$child.HasExited -or $child.ExitCode -ne 0 -or !(Test-Path "$root\closed") -or !($result -match 'Ready. Listening')) {throw 'Update recovery failed'}
     if (!$companion.HasExited -or !(Test-Path "$root\skyClosed")) {throw 'Update companion exit failed'}
     if ((Get-Content $claim) -ne $attempt) {throw 'Missing claim'}
-    Write-Host 'Graceful exit and update recovery passed.'
+    $log=Join-Path $root 'CoDirex\restart.log'
+    if (!(Select-String -Quiet -Path $log -Pattern 'update ready') -or (Test-Path "$root\events")) {throw 'Invalid recovery state'}
+    $client=[Net.Sockets.TcpClient]::new()
+    try { $client.Connect('127.0.0.1',$testPort) } finally { $client.Dispose() }
+    $bridgeId=[int](Get-Content "$root\pid")
+    Set-Content "$root\done" 'stop'
+    Wait-Process -Id $bridgeId -Timeout 5 -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath "$root\pid","$root\done"
+    $env:CODIREX_RESUME='1'
+    $env:CODEX_DESKTOP_RELAUNCH_OPEN_EVENTS='{"filePaths":["test"],"urls":[]}'
+    try {
+        & "$PSScriptRoot\Start-CoDirex.ps1" -Launch -Address 127.0.0.1 -Port $testPort
+        throw 'Fixture failure not detected'
+    } catch {
+        if (!(Select-String -Quiet -Path $log -Pattern 'exited before readiness code=41')) { throw }
+    }
+    if ((Get-Content "$root\events" -Raw) -cne $env:CODEX_DESKTOP_RELAUNCH_OPEN_EVENTS) {throw 'Lost launch events'}
+    if (Select-String -Quiet -Path $log -Pattern 'filePaths|stale') {throw 'Leaked events'}
+    Get-Content $log
+    Write-Host 'Graceful exit, TCP recovery, relaunch events and failure diagnostics passed.'
 } finally {
     New-Item -ItemType File -Path "$root\done" | Out-Null
     if ($child -and !$child.HasExited) { [void]$child.CloseMainWindow(); [void]$child.WaitForExit(2000) }
